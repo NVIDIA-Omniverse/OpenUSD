@@ -22,13 +22,18 @@
 #include "pxr/pxr.h"
 
 #include <atomic>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 namespace ty {
+
+using MaterialBindingIndex = uint32_t;
 
 /// Reserved ray ID used only by owner-prototype SSS boundary queries. Such
 /// rays must see both sides of the closed surface regardless of display cull
@@ -150,18 +155,74 @@ struct PrototypeContext
     /// Optional primitive-to-coarse-face data consumed by the elementId AOV.
     /// Empty storage falls back to the raw Embree primitive ID.
     VtIntArray primitiveParams;
-    /// Material-Sprim-owned stable handle, or nullptr if none. The handle
-    /// remains registered until rendering is stopped and bindings refresh.
-    MaterialData const* material = nullptr;
-    /// Handle-indexed against material->geomPropNames. With a bound material,
-    /// both vectors have exactly material->geomPropNames.size() entries; both
-    /// are empty without one. They are rebuilt after every material-table or
-    /// primvarMap mutation. Sampler pointers observe the unique_ptr-owned
-    /// entries in primvarMap; empty values represent absent constant string
-    /// primvars. The tables remain valid until the next stopped
-    /// material-binding or primvar refresh.
-    std::vector<PrimvarSampler*> geomPropSamplers;
-    std::vector<mxcpp::Value> geomPropUniformValues;
+    /// Complete binding snapshots are published only while rendering stops.
+    /// Workers borrow a const record for one call, never across vector moves.
+    std::vector<ResolvedMaterialBinding> materialBindings =
+        std::vector<ResolvedMaterialBinding>(1);
+    MaterialBindingIndex defaultMaterialBinding = 0;
+    /// Authored coarse face -> binding index. Empty means every face uses the
+    /// default; curves always leave this empty and bypass face selection.
+    std::vector<MaterialBindingIndex> faceMaterialBindings;
+
+    /// Publish a fully resolved table. Reject invalid indices/counts without
+    /// changing the old snapshot. Caller must stop rendering and finish all
+    /// graph/sampler refreshes first; material/sampler ownership is unchanged.
+    bool SetMaterialBindings(
+        std::vector<ResolvedMaterialBinding> bindings,
+        MaterialBindingIndex defaultIndex = 0,
+        std::vector<MaterialBindingIndex> faceIndices = {})
+    {
+        if (bindings.empty() ||
+            bindings.size() > std::numeric_limits<MaterialBindingIndex>::max() ||
+            defaultIndex >= bindings.size()) {
+            return false;
+        }
+        for (ResolvedMaterialBinding const& binding : bindings) {
+            size_t const count = binding.material ? binding.material->geomPropTokens.size() : 0;
+            if (binding.geomPropSamplers.size() != count ||
+                binding.geomPropUniformValues.size() != count) {
+                return false;
+            }
+        }
+        for (MaterialBindingIndex index : faceIndices) {
+            if (index >= bindings.size()) {
+                return false;
+            }
+        }
+        materialBindings = std::move(bindings);
+        defaultMaterialBinding = defaultIndex;
+        faceMaterialBindings = std::move(faceIndices);
+        return true;
+    }
+
+    /// Geometry-wide displacement and independent volume always use this
+    /// binding, including when every face will eventually belong to subsets.
+    ResolvedMaterialBinding const& GetGeometryMaterialBinding() const
+    {
+        if (defaultMaterialBinding < materialBindings.size()) {
+            return materialBindings[defaultMaterialBinding];
+        }
+        static const ResolvedMaterialBinding empty;
+        return empty;
+    }
+
+    /// Select only with an authored face ID recovered by the hit decoder,
+    /// never a raw Embree primitive ID. Invalid input falls back safely.
+    ResolvedMaterialBinding const& GetSurfaceMaterialBinding(
+        int authoredFaceId) const
+    {
+        if (!faceMaterialBindings.empty() &&
+            (geometryKind == GeometryKind::triangleMesh ||
+             geometryKind == GeometryKind::subdivisionMesh) &&
+            authoredFaceId >= 0 &&
+            static_cast<size_t>(authoredFaceId) < faceMaterialBindings.size()) {
+            MaterialBindingIndex const index = faceMaterialBindings[authoredFaceId];
+            if (index < materialBindings.size()) {
+                return materialBindings[index];
+            }
+        }
+        return GetGeometryMaterialBinding();
+    }
 };
 
 ///

@@ -467,8 +467,8 @@ HdEmbreeDisplacementFunction(
     // desired result. Treat it as a no-op so the same geometry path supports
     // both displaced and ordinary subdivision materials.
     if (!prototypeContext || !prototypeContext->displaced ||
-        !prototypeContext->material ||
-        !prototypeContext->material->displacementGraph) {
+        !prototypeContext->GetGeometryMaterialBinding().material ||
+        !prototypeContext->GetGeometryMaterialBinding().material->displacementGraph) {
         return;
     }
 
@@ -712,8 +712,8 @@ HdEmbreeMesh::_RefreshDisplacementState()
     const bool displaced =
         _refined &&
         prototypeContext->displacementEnabled &&
-        prototypeContext->material &&
-        prototypeContext->material->displacementGraph;
+        prototypeContext->GetGeometryMaterialBinding().material &&
+        prototypeContext->GetGeometryMaterialBinding().material->displacementGraph;
     if (prototypeContext->displaced == displaced) {
         _WarnIfInstancedDisplacementIsLimited(prototypeContext);
         return false;
@@ -737,37 +737,63 @@ void
 HdEmbreeMesh::_ResolveGeomPropBindings()
 {
     ty::PrototypeContext* const context = _prototypeContext.get();
-    if (!context || !context->material) {
-        if (context) {
-            context->geomPropSamplers.clear();
-            context->geomPropUniformValues.clear();
-        }
+    if (!context) {
         return;
     }
 
-    const std::vector<TfToken>& tokens =
-        context->material->geomPropTokens;
-    context->geomPropSamplers.assign(tokens.size(), nullptr);
-    context->geomPropUniformValues.assign(tokens.size(), mxcpp::Value());
-
-    for (size_t handle = 0; handle < tokens.size(); ++handle) {
-        const TfToken& name = tokens[handle];
-        const auto samplerIt = context->primvarMap.find(name);
-        if (samplerIt != context->primvarMap.end()) {
-            context->geomPropSamplers[handle] = samplerIt->second.get();
+    // Build complete records after sampler mutation. Resolve retained paths
+    // again before reading handles: a Sprim may have been removed/recreated.
+    std::vector<ty::ResolvedMaterialBinding> bindings(context->materialBindings.size());
+    for (size_t i = 0; i < bindings.size(); ++i) {
+        ty::ResolvedMaterialBinding& binding = bindings[i];
+        binding.materialId = context->materialBindings[i].materialId;
+        HdEmbreeMaterial const* material = nullptr;
+        if (_renderIndex && !binding.materialId.IsEmpty()) {
+            material = dynamic_cast<HdEmbreeMaterial const*>(
+                _renderIndex->GetSprim(HdPrimTypeTokens->material, binding.materialId));
         }
-
-        const auto sourceIt = _primvarSourceMap.find(name);
-        if (sourceIt == _primvarSourceMap.end() ||
-            sourceIt->second.interpolation != HdInterpolationConstant) {
+        binding.material = material ? material->GetRenderMaterial() : nullptr;
+        if (!binding.material) {
             continue;
         }
-        std::string value;
-        if (_GetUniformStringPrimvarValue(sourceIt->second.data, &value)) {
-            context->geomPropUniformValues[handle] =
-                mxcpp::Value(std::move(value));
+        std::vector<TfToken> const& tokens = binding.material->geomPropTokens;
+        binding.geomPropSamplers.assign(tokens.size(), nullptr);
+        binding.geomPropUniformValues.resize(tokens.size());
+        for (size_t handle = 0; handle < tokens.size(); ++handle) {
+            TfToken const& name = tokens[handle];
+            const auto samplerIt = context->primvarMap.find(name);
+            if (samplerIt != context->primvarMap.end()) {
+                binding.geomPropSamplers[handle] = samplerIt->second.get();
+            }
+            const auto sourceIt = _primvarSourceMap.find(name);
+            if (sourceIt == _primvarSourceMap.end() ||
+                sourceIt->second.interpolation != HdInterpolationConstant) {
+                continue;
+            }
+            std::string value;
+            if (_GetUniformStringPrimvarValue(sourceIt->second.data, &value)) {
+                binding.geomPropUniformValues[handle] = mxcpp::Value(std::move(value));
+            }
         }
     }
+    if (!TF_VERIFY(context->SetMaterialBindings(
+            std::move(bindings), context->defaultMaterialBinding,
+            context->faceMaterialBindings))) {
+        // Sampler owners may already have changed; never resume with stale
+        // observers after a programming error in a replacement table.
+        context->SetMaterialBindings(std::vector<ty::ResolvedMaterialBinding>(1));
+    }
+
+    ty::ResolvedMaterialBinding const& geometry = context->GetGeometryMaterialBinding();
+    std::string const diagnostic = geometry.material
+        ? geometry.material->volumeDiagnostic : std::string();
+    std::string const diagnosticKey = diagnostic.empty() ? std::string() :
+        geometry.materialId.GetString() + ": " + diagnostic;
+    if (!diagnostic.empty() && diagnosticKey != _volumeDiagnostic) {
+        TF_WARN("Mesh %s material %s: volume terminal: %s",
+                GetId().GetText(), geometry.materialId.GetText(), diagnostic.c_str());
+    }
+    _volumeDiagnostic = diagnosticKey;
 }
 
 void
@@ -777,6 +803,21 @@ HdEmbreeMesh::RefreshMaterialBindings()
     // _PopulateRtMesh must precede this rebuild so no observer survives an
     // erased or replaced owning entry.
     _ResolveGeomPropBindings();
+}
+
+void
+HdEmbreeMesh::InvalidateMaterialBinding(ty::MaterialData const* material)
+{
+    if (!_prototypeContext) {
+        return;
+    }
+    for (ty::ResolvedMaterialBinding& binding : _prototypeContext->materialBindings) {
+        if (binding.material == material) {
+            binding.material = nullptr;
+            binding.geomPropSamplers.clear();
+            binding.geomPropUniformValues.clear();
+        }
+    }
 }
 
 void
@@ -893,6 +934,7 @@ HdEmbreeMesh::Sync(HdSceneDelegate *sceneDelegate,
 {
     HD_TRACE_FUNCTION();
     HF_MALLOC_TAG_FUNCTION();
+    _renderIndex = &sceneDelegate->GetRenderIndex();
 
     // XXX: A mesh repr can have multiple repr decs; this is done, for example, 
     // when the drawstyle specifies different rasterizing modes between front
@@ -2001,7 +2043,8 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
                 faceVertexOffset);
         }
         _prototypeContext->subdivisionLevels = &_subdivisionLevels;
-        _prototypeContext->material = nullptr;
+        _prototypeContext->SetMaterialBindings(
+            std::vector<ty::ResolvedMaterialBinding>(1));
 
         // Camera and shadow traversal share culling semantics. The same
         // dispatch also handles open curve endpoints for curve records.
@@ -2188,18 +2231,10 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     // the displacement callback during scene commit.
     if ((*dirtyBits & HdChangeTracker::DirtyMaterialId) || newMesh) {
         if (_geometry) {
-            HdEmbreeMaterial *mat = nullptr;
-            SdfPath materialId = sceneDelegate->GetMaterialId(id);
-            if (!materialId.IsEmpty()) {
-                HdSprim *sprim =
-                    sceneDelegate->GetRenderIndex().GetSprim(
-                        HdPrimTypeTokens->material, materialId);
-                mat = dynamic_cast<HdEmbreeMaterial*>(sprim);
-            }
-            ty::PrototypeContext* prototypeContext =
-                _prototypeContext.get();
-            prototypeContext->material =
-                mat ? mat->GetRenderMaterial() : nullptr;
+            SdfPath const materialId = sceneDelegate->GetMaterialId(id);
+            SetMaterialId(materialId);
+            _prototypeContext->materialBindings[
+                _prototypeContext->defaultMaterialBinding].materialId = materialId;
         }
     }
     _ResolveGeomPropBindings();

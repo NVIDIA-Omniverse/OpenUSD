@@ -28,7 +28,7 @@ public:
     HdEmbreeMaterial(SdfPath const& id);
     ~HdEmbreeMaterial() override;
 
-    /// Compile dirty surface and optional displacement terminals independently.
+    /// Compile dirty surface, volume and displacement terminals independently.
     ///
     /// sceneDelegate and dirtyBits must be non-null. renderParam may be null.
     /// Clean input clears dirtyBits and leaves the stable MaterialData handle
@@ -36,11 +36,12 @@ public:
     /// scene/material versions before replacing graph contents. Authored
     /// malformed graph compilation produces CompileResult diagnostics without
     /// throwing; only the external GetMaterialResource call is caught as an
-    /// exception boundary. An absent displacement terminal is valid and leaves
-    /// displacementGraph null, while an absent or invalid surface leaves
-    /// surfaceGraph null.
+    /// exception boundary. Each absent or invalid terminal leaves its graph
+    /// null. Surface/volume status preserves original terminal presence; a
+    /// volume-only boundary is synthesized at evaluation, not compilation.
+    /// Volume diagnostics are retained for sync-time geometry summaries.
     ///
-    /// The MaterialData address remains stable. Mesh prototype contexts observe
+    /// The MaterialData address remains stable. Mesh and curve contexts observe
     /// it and refresh handle-indexed geomprop bindings after the published
     /// material version is seen. dirtyBits is clean on every return.
     void Sync(HdSceneDelegate *sceneDelegate,
@@ -68,6 +69,7 @@ private:
     // render-setting context priority changes outside normal dirty tracking.
     HdSceneDelegate *_sceneDelegate = nullptr;
     std::unique_ptr<mxcpp::EvalGraph> _surfaceGraph;
+    std::unique_ptr<mxcpp::EvalGraph> _volumeGraph;
     std::unique_ptr<mxcpp::EvalGraph> _displacementGraph;
     ty::MaterialData _renderMaterial;
 };

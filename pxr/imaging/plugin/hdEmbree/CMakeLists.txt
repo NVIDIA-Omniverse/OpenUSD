@@ -165,6 +165,7 @@ pxr_plugin(hdEmbree
         renderer/renderSettings.h
         renderer/rendererMath.h
         renderer/geometry/context.h
+        renderer/geometry/surfaceMaterial.h
         renderer/geometry/displacementEvaluation.h
         renderer/geometry/normalTransforms.h
         renderer/geometry/primvarSampling.h
@@ -405,6 +406,7 @@ pxr_register_test(testHdEmbreeSampling
 pxr_build_test(testHdEmbreeMaterialNormals
     LIBRARIES
         gf
+        sdf
         vt
         ${EMBREE_LIBRARY}
     CPPFILES

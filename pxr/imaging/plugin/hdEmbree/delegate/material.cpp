@@ -51,8 +51,14 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
     SdfPath const& id = GetId();
 
     _surfaceGraph.reset();
+    _volumeGraph.reset();
     _displacementGraph.reset();
     _renderMaterial.surfaceGraph = nullptr;
+    _renderMaterial.volumeGraph = nullptr;
+    _renderMaterial.surfaceStatus = mxcpp::CompileStatus::AbsentTerminal;
+    _renderMaterial.volumeStatus = mxcpp::CompileStatus::AbsentTerminal;
+    _renderMaterial.volumeDiagnostic.clear();
+    _renderMaterial.surfaceVolumeCompatible = true;
     _renderMaterial.displacementGraph = nullptr;
     _renderMaterial.geomPropNames.clear();
     _renderMaterial.geomPropTokens.clear();
@@ -103,8 +109,8 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
 
         // Surface shading runs at ray hits, but Embree requests displacement
         // while committing subdivision geometry. Compile the terminals
-        // independently so either consumer can run without evaluating the
-        // other.
+        // independently: hit-time surface selection must never choose an
+        // independent volume or commit-time displacement from a subset.
         const mxcpp::MaterialGraph mxcppGraph =
             ty::ConvertHdNetworkToMxcppGraph(network, renderColorSpace);
         _renderMaterial.geomPropNames =
@@ -116,7 +122,32 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
         }
         mxcpp::CompileResult surfaceResult =
             mxcpp::EvalGraph::Compile(
-                mxcppGraph, std::string(), _renderMaterial.geomPropNames);
+                mxcppGraph, "surface", _renderMaterial.geomPropNames,
+                mxcpp::SurfaceCompileMode::SurfaceOnly);
+        mxcpp::CompileResult volumeResult =
+            mxcpp::EvalGraph::Compile(
+                mxcppGraph, "volume", _renderMaterial.geomPropNames);
+        _renderMaterial.surfaceStatus = surfaceResult.status;
+        _renderMaterial.volumeStatus = volumeResult.status;
+        _renderMaterial.volumeDiagnostic = volumeResult.diagnostic;
+        if (volumeResult.status == mxcpp::CompileStatus::Valid) {
+            _volumeGraph = std::move(volumeResult.graph);
+        }
+        // Separation must not silently enable previously rejected default
+        // surface+volume combinations. Retain the combined compiler's support
+        // check only when both independent terminals succeeded; invalid volume
+        // deliberately leaves a valid mesh surface usable.
+        if (surfaceResult.status == mxcpp::CompileStatus::Valid &&
+            volumeResult.status == mxcpp::CompileStatus::Valid) {
+            mxcpp::CompileResult const combined = mxcpp::EvalGraph::Compile(
+                mxcppGraph, "surface", _renderMaterial.geomPropNames);
+            _renderMaterial.surfaceVolumeCompatible =
+                combined.status == mxcpp::CompileStatus::Valid;
+            if (!_renderMaterial.surfaceVolumeCompatible) {
+                TF_WARN("HdEmbreeMaterial %s: invalid combined surface/volume terminal: %s",
+                        id.GetText(), combined.diagnostic.c_str());
+            }
+        }
         mxcpp::CompileResult displacementResult =
             mxcpp::EvalGraph::Compile(
                 mxcppGraph, "displacement",
@@ -133,6 +164,7 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
                 "HdEmbreeMaterial %s: invalid surface terminal: %s",
                 id.GetText(), surfaceResult.diagnostic.c_str());
         } else if (
+            volumeResult.status == mxcpp::CompileStatus::AbsentTerminal &&
             displacementResult.status ==
             mxcpp::CompileStatus::AbsentTerminal) {
             TF_WARN(
@@ -161,6 +193,7 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
     // Mesh prototype contexts retain this material handle, so keep the
     // handle stable and replace only the graphs it points at.
     _renderMaterial.surfaceGraph = _surfaceGraph.get();
+    _renderMaterial.volumeGraph = _volumeGraph.get();
     _renderMaterial.displacementGraph = _displacementGraph.get();
     *dirtyBits = HdMaterial::Clean;
 }

@@ -11,6 +11,7 @@
 
 #include <renderer/geometry/primvarSampling.h>
 #include <renderer/geometry/surfaceDerivatives.h>
+#include <renderer/geometry/surfaceMaterial.h>
 #include <renderer/heroWavelength.h>
 #include <renderer/integrator/shadingNormal.h>
 #include <renderer/materials/MaterialXCpp/graph.h>
@@ -273,25 +274,17 @@ ty::Renderer::_IntegratePath(
         GfVec3f normalShdWldExt = normalSrfWldExt;
         ty::DisplacedSubdivFrame& displacedFrame =
             interaction.displacedFrame;
-        mxcpp::EvalGraph* surfaceGraph = prototypeContext->material
-            ? prototypeContext->material->surfaceGraph
-            : nullptr;
 
         // Build material inputs: interpolated primvars, texture derivatives,
         // tangent frame, and normal derivatives needed after sampling.
         const _ShadingContextOptions contextOptions(
             true,
-            surfaceGraph && surfaceGraph->RequiresObjectSpacePosition());
+            ty::SurfaceMaterialRequiresObjectSpacePosition(
+                *prototypeContext, interaction.identity.elementId));
         mxcpp::ShadingContext ctx = _BuildShadingContext(
             rayHit, path.diffRay, instanceContext, prototypeContext,
             interaction, &surfaceDifferentials.dndu,
             &surfaceDifferentials.dndv, contextOptions);
-        ty::PrimvarLookup cbData{
-            &prototypeContext->geomPropSamplers,
-            rayHit.hit.primID, rayHit.hit.u, rayHit.hit.v};
-        ctx.geomPropLookup = &ty::SamplePrimvar;
-        ctx.geomPropUserData = &cbData;
-        ctx.uniformProps = &prototypeContext->geomPropUniformValues;
 
         // Preserve differential geometry beyond the temporary context so a
         // specular continuation can propagate the ray footprint.
@@ -316,11 +309,11 @@ ty::Renderer::_IntegratePath(
         mxcpp::SurfaceClosure closure;
         bool hasClosure = false;
 
-        if (surfaceGraph && !path.useSyntheticLambertian) {
+        if (!path.useSyntheticLambertian) {
             mxcpp::EvalOptions evalOptions;
             evalOptions.useAdobeOpenPBR = _settings.useAdobeOpenPBR;
-            closure = surfaceGraph->Evaluate(ctx, evalOptions);
-            hasClosure = true;
+            hasClosure = ty::EvaluateSurfaceMaterial(
+                *prototypeContext, rayHit.hit, ctx, evalOptions, &closure);
         }
 
         // SSS exit synthesis: at the exit-side surface hit immediately

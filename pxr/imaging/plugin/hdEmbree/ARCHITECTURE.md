@@ -246,7 +246,7 @@ to the plugin.
   adapter together with meshes after its renderer hit consumers are connected.
 - `adaptiveSubdivision.h/.cpp`: deterministic screen-space edge projection, guarded homogeneous view-volume clipping, shared-edge/instance maximum selection, complexity targets, fixed 3x3 displaced-quad chord probes, Embree level clamping, and quad transition balancing.
 - `instancer.h/.cpp`: `HdInstancer` adapter; computes instance transforms and per-instance category/light-linking context.
-- `material.h/.cpp`: `HdMaterial` adapter; pulls Hydra networks, normalizes them through `mxcppAdapter`, owns separate compiled surface and optional displacement `mxcpp::EvalGraph` objects, and updates a stable renderer material-data handle.
+- `material.h/.cpp`: `HdMaterial` adapter; pulls Hydra networks, normalizes them through `mxcppAdapter`, owns independently compiled surface, volume, and displacement `mxcpp::EvalGraph` objects, and updates a stable renderer material-data handle.
 - `light.h/.cpp`: `HdLight` adapter. Pulls USD Lux parameters, transforms, textures, IES data, shaping, linking, and visible finite-light geometry into renderer-owned light data.
 - `implicitSurfaceSceneIndexPlugin.h/.cpp`: scene-index registration used to convert supported implicit primitives before they reach the mesh adapter.
 
@@ -327,7 +327,8 @@ to the plugin.
 - `lights/lightLinking.h`: category sets and light/shadow-link matching.
 - `lights/pxrIES/`: IES parser and photometric-profile wrapper.
 - `materials/material.h`: stable renderer material handle referencing the
-  current surface/displacement graphs and their one shared geomprop-name
+  current surface/volume/displacement graphs, original terminal statuses,
+  and their one shared geomprop-name
   handle table plus its cached `TfToken` form for prototype refreshes.
 - `materials/mxcppAdapter.h/.cpp`: converts Hydra/MaterialX networks into
   canonical MaterialXCpp graphs.
@@ -364,8 +365,11 @@ to the plugin.
   scoped triangle/subdivision/round-curve/oriented-ribbon geometry kind,
   record-local generated curve metadata, properties,
   `std::unordered_map`-owned primvar samplers,
-  material-handle-indexed observing sampler and uniform-value bindings,
+  value-owned resolved material bindings, integer default/face binding indices,
+  material-handle-indexed observing samplers and uniform values,
   derivatives, transforms, and categories.
+- `geometry/surfaceMaterial.h`: shared surface selection/evaluation for path
+  and visibility hits, with independent default-binding volume composition.
 - `geometry/displacementEvaluation.h/.cpp`: shared build-time and hit-time
   displacement evaluation, transform-correct object-space offsets, final
   displaced-position probes, smooth displaced subdivision-frame
@@ -538,26 +542,73 @@ traversal to reduce ray leaks at dense displaced patch boundaries.
 
 ### Material compilation and evaluation
 
-Surface and optional displacement terminals compile separately into one stable
-material handle. Compilation returns valid, invalid, or absent-terminal state:
-only valid results own a graph; invalid results carry one fatal diagnostic;
-absent optional terminals carry none. Surface absence warns only when volume
-and displacement are also absent. Malformed displacement warns, but absent
-displacement stays silent. Authored failures never escape compilation,
-hit-time evaluation, or Embree displacement callbacks as exceptions.
+Surface, independent volume, and optional displacement terminals compile into
+separate Sprim-owned graphs exposed through one stable `MaterialData` handle.
+`SurfaceCompileMode::SurfaceOnly` prevents independent volume synthesis; the
+original surface/volume `CompileStatus` distinguishes absent, invalid and
+valid terminals. A failed volume cannot invalidate an independently valid
+mesh surface. `Compile()` retains combined mode for other compiler consumers
+and control tests. When both terminals are valid, Sync also checks the
+combined compiler's support and retains that compatibility result for default
+evaluation: terminal-only models without node evaluators must not silently
+change from fallback to shading. This does not prevent an independently valid
+surface from surviving an invalid mesh volume. Both composition paths use the
+same vacuum-priority rule.
+Only valid results own graphs. Surface/displacement errors warn during Sprim
+Sync; volume diagnostics are retained on the handle and summarized with the
+geometry/material paths during binding refresh. Authored failures never
+escape compilation, hit evaluation or displacement callbacks as exceptions.
 
-`CollectGeomPropNames()` walks the network once. Surface and displacement
-graphs compile constant geomprop names to handles in one material-owned table.
-Connected, absent, or non-string names use handle `-1`, emit one recoverable
-diagnostic, and evaluate the node default without invalidating the terminal.
-Uniform string/filename geomprops accept string, token, asset-path, and array
-forms; resolved asset paths take precedence over authored paths.
+`CollectGeomPropNames()` collects one ordered handle space before terminal
+separation. All three graphs compile constant names against that table,
+including volume-only dependencies even when no surface uses the default
+binding. Connected, absent or non-string names use handle `-1`, emit a
+recoverable diagnostic and evaluate the authored node default. Uniform
+string/filename geomprops accept string, token, asset-path and array forms;
+resolved asset paths take precedence over authored paths.
 
-A volume terminal without a surface is explicitly wrapped as a transparent
-surface-volume boundary. Boundary identity is independent of active medium
-state so vacuum/zero-density volumes remain transparent crossings. A
-surface-shader mix retains it only when every nonzero input is a volume
-boundary; zero-weight endpoint branches contribute no BSDF or medium state.
+`PrototypeContext` owns a vector of `ResolvedMaterialBinding` values, a
+`uint32_t` default index, and an optional authored-face-to-binding-index table.
+Each record retains a sync-only resolved material path, a non-owning
+`MaterialData const*` observer of the Sprim, non-owning sampler pointers into
+that prototype's `primvarMap`, and owned constant string-like values. Neither
+face tables nor renderer state retain pointers into the binding vector.
+`GetSurfaceMaterialBinding()` accepts decoded authored face identity;
+`GetGeometryMaterialBinding()` supplies the binding for independent volume
+and displacement.
+Empty face tables explicitly select the default in constant time. Curves
+always use the default. Production currently registers just one default
+binding; GeomSubset extraction and face assignment are subsequent work.
+
+Sync stops rendering before graph, sampler or binding mutation. Finish sampler
+replacement first, then re-resolve every retained material path and rebuild
+all records against the current handle table. Publish the fully resolved
+vector through `SetMaterialBindings()`, which rejects invalid counts,
+default/face indices or observer-table lengths without changing the old
+snapshot. Records are immutable during commits and rendering; local const
+references last for one call only. Before destroying a material Sprim,
+`DestroySprim()` stops rendering and clears matching observers in every live
+mesh/curve record while the stable handle still exists. IDs survive for later
+re-resolution. The render pass refreshes every record on material-version
+changes before displacement recommits or rendering, then the render callback
+resets accumulation before sampling resumes.
+
+Path and visibility evaluation share `EvaluateSurfaceMaterial()`. Material
+selection uses the decoded authored face ID; geomprop sampling retains the raw
+Embree primitive ID and local U/V. In particular, a curve's authored U must
+never be fed back into its generated-segment sampler. The selected
+surface uses its own geomprop table and retains surface-internal VDF/SSS.
+Independent volume always uses the default geometry binding's graph and
+observers. A valid volume replaces a non-thin-walled surface's medium even
+when it is vacuum; absence or invalid mesh volume leaves the surface medium.
+Invalid mesh volume drops its previous graph and repairs restore priority.
+Curves preserve their existing combined-compile failure fallback. A default
+material with no original surface and a valid volume synthesizes a transparent
+volume boundary, including vacuum. Invalid surfaces and assigned bindings
+without surfaces retain the existing displayColor fallback. Boundary identity
+is independent of active medium state, and mixed closures retain it only when
+every nonzero input is a boundary. SSS synthetic exits bypass normal material
+composition and keep their dedicated unit Lambertian closure.
 
 MaterialX closure values stay typed through graph evaluation:
 
@@ -867,8 +918,9 @@ For each segment, `_IntegratePath()` performs these stages in order:
    curve samplers alone receive generated primitive IDs so they can perform
    the same metadata lookup. Mesh IDs continue through the existing coarse
    face-parameter decode.
-9. **Evaluate the material.** The bound `mxcpp::EvalGraph` produces a
-   `SurfaceClosure`. Malformed graphs are rejected during compilation, so
+9. **Evaluate the material.** The authored-face selector supplies a surface
+   binding to `EvaluateSurfaceMaterial()`, which evaluates that surface and
+   composes any independent volume from the default geometry binding. Malformed graphs are rejected during compilation, so
    hit-time evaluation does not use exceptions for authored-value, missing
    input, or type-mismatch failures. Missing or rejected surface graphs leave a
    synthetic diffuse fallback using resolved `displayColor` available for

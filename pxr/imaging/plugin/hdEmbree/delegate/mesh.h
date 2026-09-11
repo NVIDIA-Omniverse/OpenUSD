@@ -20,6 +20,7 @@
 #include "pxr/pxr.h"
 
 #include <memory>
+#include <string>
 #include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -27,6 +28,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 namespace ty {
 struct InstanceContext;
 struct MaterialEvalServices;
+struct MaterialData;
 struct PrototypeContext;
 } // namespace ty
 
@@ -137,6 +139,10 @@ public:
     /// empty binding vectors and fallback node values.
     void RefreshMaterialBindings();
 
+    /// Clear observers before a material Sprim is destroyed. Rendering must
+    /// be stopped; retained IDs allow the next refresh to resolve replacements.
+    void InvalidateMaterialBinding(ty::MaterialData const* material);
+
     /// Access cached vertex positions for surface derivative computation.
     VtVec3fArray const& GetPoints() const { return _points; }
 
@@ -178,6 +184,8 @@ protected:
     virtual HdDirtyBits _PropagateDirtyBits(HdDirtyBits bits) const override;
 
 private:
+    HdRenderIndex* _renderIndex = nullptr; // RenderIndex outlives its Rprims.
+    std::string _volumeDiagnostic;
     // One record owns all state for one top-level Embree instance. Embree
     // borrows the stable address owned by context for geometry user data.
     struct _Instance {

@@ -595,7 +595,8 @@ struct HdEmbreeBasisCurves::_Impl
     ty::CategorySet categories;
     HdCullStyle cullStyle = HdCullStyleDontCare;
     bool doubleSided = false;
-    ty::MaterialData const* material = nullptr;
+    HdRenderIndex* renderIndex = nullptr; // Outlives this Rprim.
+    std::string volumeDiagnostic;
 
     std::optional<float> minimumWidth;
     std::uint64_t minimumWidthEpoch = 0;
@@ -935,8 +936,10 @@ HdEmbreeBasisCurves::_Impl::ClearGeomPropObservers()
 {
     for (std::unique_ptr<_CurveGeometryRecord> const& record : records) {
         ty::PrototypeContext& context = record->GetData().GetContext();
-        context.geomPropSamplers.clear();
-        context.geomPropUniformValues.clear();
+        for (ty::ResolvedMaterialBinding& binding : context.materialBindings) {
+            binding.geomPropSamplers.clear();
+            binding.geomPropUniformValues.clear();
+        }
     }
 }
 
@@ -954,7 +957,9 @@ HdEmbreeBasisCurves::_Impl::PopulateContext(
     context->refined = false;
     context->wireframeMode = ty::WireframeMode::disabled;
     context->materialEvalServices = services;
-    context->material = material;
+    std::vector<ty::ResolvedMaterialBinding> bindings(1);
+    bindings[0].materialId = owner->GetMaterialId();
+    context->SetMaterialBindings(std::move(bindings));
 }
 
 void
@@ -1074,54 +1079,80 @@ HdEmbreeBasisCurves::_Impl::ResolveGeomPropBindings()
 {
     for (std::unique_ptr<_CurveGeometryRecord> const& record : records) {
         ty::PrototypeContext& context = record->GetData().GetContext();
-        if (!context.material) {
-            context.geomPropSamplers.clear();
-            context.geomPropUniformValues.clear();
-            continue;
-        }
-
-        std::vector<TfToken> const& tokens =
-            context.material->geomPropTokens;
-        context.geomPropSamplers.assign(tokens.size(), nullptr);
-        context.geomPropUniformValues.assign(tokens.size(), mxcpp::Value());
-        for (size_t handle = 0; handle < tokens.size(); ++handle) {
-            TfToken const& name = tokens[handle];
-            std::unordered_map<
-                TfToken,
-                std::unique_ptr<ty::PrimvarSampler>,
-                TfToken::HashFunctor>::const_iterator const samplerIt =
-                    context.primvarMap.find(name);
-            if (samplerIt != context.primvarMap.end()) {
-                context.geomPropSamplers[handle] = samplerIt->second.get();
+        std::vector<ty::ResolvedMaterialBinding> bindings(context.materialBindings.size());
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            ty::ResolvedMaterialBinding& binding = bindings[i];
+            binding.materialId = context.materialBindings[i].materialId;
+            HdEmbreeMaterial const* material = nullptr;
+            if (renderIndex && !binding.materialId.IsEmpty()) {
+                material = dynamic_cast<HdEmbreeMaterial const*>(renderIndex->GetSprim(
+                    HdPrimTypeTokens->material, binding.materialId));
             }
-
-            _PrimvarSourceView source;
-            if (name == HdTokens->points) {
-                source = FindPointsSource();
-            } else if (name == HdTokens->widths) {
-                source = FindSource(_tokensPrimvarsWidths);
-                if (!source) {
-                    source = FindSource(HdTokens->widths);
-                }
-            } else if (name == HdTokens->normals) {
-                source = FindSource(_tokensPrimvarsNormals);
-                if (!source) {
-                    source = FindSource(HdTokens->normals);
-                }
-            } else {
-                source = FindSource(name);
-            }
-            if (!source ||
-                source.interpolation != HdInterpolationConstant) {
+            binding.material = material ? material->GetRenderMaterial() : nullptr;
+            if (!binding.material) {
                 continue;
             }
 
-            std::string value;
-            if (_GetConstantStringValue(*source.value, &value)) {
-                context.geomPropUniformValues[handle] =
-                    mxcpp::Value(std::move(value));
+            std::vector<TfToken> const& tokens =
+                binding.material->geomPropTokens;
+            binding.geomPropSamplers.assign(tokens.size(), nullptr);
+            binding.geomPropUniformValues.assign(tokens.size(), mxcpp::Value());
+            for (size_t handle = 0; handle < tokens.size(); ++handle) {
+                TfToken const& name = tokens[handle];
+                std::unordered_map<
+                    TfToken,
+                    std::unique_ptr<ty::PrimvarSampler>,
+                    TfToken::HashFunctor>::const_iterator const samplerIt =
+                        context.primvarMap.find(name);
+                if (samplerIt != context.primvarMap.end()) {
+                    binding.geomPropSamplers[handle] = samplerIt->second.get();
+                }
+
+                _PrimvarSourceView source;
+                if (name == HdTokens->points) {
+                    source = FindPointsSource();
+                } else if (name == HdTokens->widths) {
+                    source = FindSource(_tokensPrimvarsWidths);
+                    if (!source) {
+                        source = FindSource(HdTokens->widths);
+                    }
+                } else if (name == HdTokens->normals) {
+                    source = FindSource(_tokensPrimvarsNormals);
+                    if (!source) {
+                        source = FindSource(HdTokens->normals);
+                    }
+                } else {
+                    source = FindSource(name);
+                }
+                if (!source ||
+                    source.interpolation != HdInterpolationConstant) {
+                    continue;
+                }
+
+                std::string value;
+                if (_GetConstantStringValue(*source.value, &value)) {
+                    binding.geomPropUniformValues[handle] =
+                        mxcpp::Value(std::move(value));
+                }
             }
         }
+        if (!TF_VERIFY(context.SetMaterialBindings(
+                std::move(bindings), context.defaultMaterialBinding,
+                context.faceMaterialBindings))) {
+            // Sampler replacement has finished; discard stale observers if
+            // a programming error prevents publication of the new table.
+            context.SetMaterialBindings(std::vector<ty::ResolvedMaterialBinding>(1));
+        }
+        ty::ResolvedMaterialBinding const& geometry = context.GetGeometryMaterialBinding();
+        std::string const diagnostic = geometry.material
+            ? geometry.material->volumeDiagnostic : std::string();
+        std::string const diagnosticKey = diagnostic.empty() ? std::string() :
+            geometry.materialId.GetString() + ": " + diagnostic;
+        if (!diagnostic.empty() && diagnosticKey != volumeDiagnostic) {
+            TF_WARN("BasisCurves %s material %s: volume terminal: %s",
+                    owner->GetId().GetText(), geometry.materialId.GetText(), diagnostic.c_str());
+        }
+        volumeDiagnostic = diagnosticKey;
     }
 }
 
@@ -1522,6 +1553,7 @@ HdEmbreeBasisCurves::Sync(
     }
 
     std::lock_guard<std::mutex> lock(_impl->mutex);
+    _impl->renderIndex = &sceneDelegate->GetRenderIndex();
 
     HdDirtyBits const rawBits =
         _impl->GetRawDirtyBits(sceneDelegate, *dirtyBits);
@@ -1587,16 +1619,6 @@ HdEmbreeBasisCurves::Sync(
     if (materialDirty) {
         SdfPath const materialId = sceneDelegate->GetMaterialId(id);
         SetMaterialId(materialId);
-        HdEmbreeMaterial* material = nullptr;
-        if (!materialId.IsEmpty()) {
-            HdSprim* const sprim =
-                sceneDelegate->GetRenderIndex().GetSprim(
-                    HdPrimTypeTokens->material, materialId);
-            material = dynamic_cast<HdEmbreeMaterial*>(sprim);
-        }
-        _impl->material = material
-            ? material->GetRenderMaterial()
-            : nullptr;
     }
 
     bool geometrySourceDirty = false;
@@ -1672,6 +1694,21 @@ HdEmbreeBasisCurves::RefreshMaterialBindings()
 {
     std::lock_guard<std::mutex> lock(_impl->mutex);
     _impl->ResolveGeomPropBindings();
+}
+
+void
+HdEmbreeBasisCurves::InvalidateMaterialBinding(ty::MaterialData const* material)
+{
+    std::lock_guard<std::mutex> lock(_impl->mutex);
+    for (std::unique_ptr<_CurveGeometryRecord> const& record : _impl->records) {
+        for (ty::ResolvedMaterialBinding& binding : record->GetData().GetContext().materialBindings) {
+            if (binding.material == material) {
+                binding.material = nullptr;
+                binding.geomPropSamplers.clear();
+                binding.geomPropUniformValues.clear();
+            }
+        }
+    }
 }
 
 size_t

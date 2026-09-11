@@ -386,6 +386,13 @@ malformed surface/displacement graph emits one warning identifying the
 material, terminal, and first failing node; unauthored optional terminals
 remain silent. Volume-only materials create a transparent participating-medium
 boundary, including where all evaluated medium coefficients are zero.
+For non-thin-walled surfaces, a valid independent volume overrides the
+surface shader's internal medium, including an explicitly authored vacuum.
+Removing that volume restores the surface's own medium. On meshes, a malformed
+independent volume warns with the mesh/material paths and preserves a valid
+surface and its current internal medium; repairing it restores volume
+priority. Curves retain the existing combined surface/volume failure fallback.
+
 Mixing surface-shader closures preserves that boundary identity only when
 every input with nonzero weight is itself a volume boundary.
 Displacement-only materials use display-color fallback shading on the displaced

@@ -11,6 +11,7 @@
 #include <renderer/geometry/normalTransforms.h>
 #include <renderer/geometry/primvarSampling.h>
 #include <renderer/geometry/surfaceDerivatives.h>
+#include <renderer/geometry/surfaceMaterial.h>
 #include <renderer/geometry/triangleMesh.h>
 #include <renderer/geometry/wireframe.h>
 #include <renderer/integrator/shadingNormal.h>
@@ -920,16 +921,14 @@ ty::Renderer::_TryEvalSurfaceClosureAtHit(
         *normalGeomWldExtOutput = interaction.normalGeomWldExt;
     }
 
-    mxcpp::EvalGraph* surfaceGraph = prototypeContext->material
-        ? prototypeContext->material->surfaceGraph
-        : nullptr;
-    if (!surfaceGraph || !outClosure) {
+    if (!outClosure) {
         return false;
     }
 
     ty::RayDifferential defaultRayDiff;
     const _ShadingContextOptions options(
-        false, surfaceGraph->RequiresObjectSpacePosition());
+        false, ty::SurfaceMaterialRequiresObjectSpacePosition(
+            *prototypeContext, interaction.identity.elementId));
     mxcpp::ShadingContext ctx = _BuildShadingContext(
         rayHit,
         defaultRayDiff,
@@ -939,19 +938,11 @@ ty::Renderer::_TryEvalSurfaceClosureAtHit(
         nullptr,
         nullptr,
         options);
-    ty::PrimvarLookup cbData{
-        &prototypeContext->geomPropSamplers,
-        rayHit.hit.primID,
-        rayHit.hit.u,
-        rayHit.hit.v};
-    ctx.geomPropLookup = &ty::SamplePrimvar;
-    ctx.geomPropUserData = &cbData;
-    ctx.uniformProps = &prototypeContext->geomPropUniformValues;
     mxcpp::EvalOptions evalOptions;
     evalOptions.useAdobeOpenPBR = _settings.useAdobeOpenPBR;
     evalOptions.visibilityOnly = true;
-    *outClosure = surfaceGraph->Evaluate(ctx, evalOptions);
-    return true;
+    return ty::EvaluateSurfaceMaterial(
+        *prototypeContext, rayHit.hit, ctx, evalOptions, outClosure);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

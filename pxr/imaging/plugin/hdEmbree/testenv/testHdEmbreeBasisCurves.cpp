@@ -5183,11 +5183,11 @@ TestBasisCurvesMaterialBindingsAndRegistryRefresh()
     std::uint64_t const geometryGeneration =
         curve->GetGeometryGeneration();
     if (!_Require(
-            prototype && prototype->material &&
-                prototype->material->geomPropTokens ==
+            prototype && prototype->GetGeometryMaterialBinding().material &&
+                prototype->GetGeometryMaterialBinding().material->geomPropTokens ==
                     std::vector<TfToken>{customName} &&
-                prototype->geomPropSamplers.size() == 1 &&
-                prototype->geomPropSamplers[0] != nullptr,
+                prototype->GetGeometryMaterialBinding().geomPropSamplers.size() == 1 &&
+                prototype->GetGeometryMaterialBinding().geomPropSamplers[0] != nullptr,
             "BasisCurves material bindings",
             "initial material geomprop was not resolved")) {
         return false;
@@ -5200,9 +5200,9 @@ TestBasisCurvesMaterialBindingsAndRegistryRefresh()
     prototype = curve->GetPrototypeContext(0);
     float updatedValue = 0.0f;
     bool const primvarRefreshWorked =
-        prototype && prototype->geomPropSamplers.size() == 1 &&
-        prototype->geomPropSamplers[0] &&
-        prototype->geomPropSamplers[0]->Sample(
+        prototype && prototype->GetGeometryMaterialBinding().geomPropSamplers.size() == 1 &&
+        prototype->GetGeometryMaterialBinding().geomPropSamplers[0] &&
+        prototype->GetGeometryMaterialBinding().geomPropSamplers[0]->Sample(
             0, 0.0f, 0.0f, &updatedValue) &&
         _Close(updatedValue, 7.0f) &&
         curve->GetGeometryGeneration() == geometryGeneration;
@@ -5231,12 +5231,12 @@ TestBasisCurvesMaterialBindingsAndRegistryRefresh()
     if (prototype) {
         opacityIt = prototype->primvarMap.find(HdTokens->displayOpacity);
         registryRefreshWorked =
-            prototype->material &&
-            prototype->material->geomPropTokens ==
+            prototype->GetGeometryMaterialBinding().material &&
+            prototype->GetGeometryMaterialBinding().material->geomPropTokens ==
                 std::vector<TfToken>{HdTokens->displayOpacity} &&
-            prototype->geomPropSamplers.size() == 1 &&
+            prototype->GetGeometryMaterialBinding().geomPropSamplers.size() == 1 &&
             opacityIt != prototype->primvarMap.end() &&
-            prototype->geomPropSamplers[0] == opacityIt->second.get();
+            prototype->GetGeometryMaterialBinding().geomPropSamplers[0] == opacityIt->second.get();
     }
     if (!_Require(
             registryRefreshWorked, "BasisCurves material bindings",
@@ -5249,9 +5249,9 @@ TestBasisCurvesMaterialBindingsAndRegistryRefresh()
         curve, &sceneDelegate, context.renderDelegate.GetRenderParam());
     prototype = curve->GetPrototypeContext(0);
     return _Require(
-        prototype && !prototype->material &&
-            prototype->geomPropSamplers.empty() &&
-            prototype->geomPropUniformValues.empty() &&
+        prototype && !prototype->GetGeometryMaterialBinding().material &&
+            prototype->GetGeometryMaterialBinding().geomPropSamplers.empty() &&
+            prototype->GetGeometryMaterialBinding().geomPropUniformValues.empty() &&
             curve->GetGeometryGeneration() == geometryGeneration,
         "BasisCurves material bindings",
         "material unbind retained observers or rebuilt geometry");

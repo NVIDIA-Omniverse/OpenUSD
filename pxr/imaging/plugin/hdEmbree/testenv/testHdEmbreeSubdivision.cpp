@@ -15,8 +15,10 @@
 #include <renderer/geometry/displacementEvaluation.h>
 #include <renderer/geometry/meshSamplers.h>
 #include <renderer/geometry/primvarSampling.h>
+#include <renderer/geometry/surfaceMaterial.h>
 #include <renderer/materials/material.h>
 #include <renderer/materials/materialEvalContext.h>
+#include <renderer/materials/mxcppAdapter.h>
 #include <renderer/materials/MaterialXCpp/graph.h>
 #include <renderer/materials/MaterialXCpp/textureSystem.h>
 
@@ -1185,7 +1187,7 @@ TestRealCallbackAddsRemovesAndReplacesDisplacement()
     ty::MaterialData material;
     material.geomPropNames.push_back("height");
     material.geomPropTokens.emplace_back("height");
-    context.material = &material;
+    context.materialBindings[0].material = &material;
     context.displaced = true;
     context.primvarMap[TfToken("height")] =
         std::make_unique<ty::SubdivVaryingSampler>(
@@ -1201,7 +1203,7 @@ TestRealCallbackAddsRemovesAndReplacesDisplacement()
                 GfVec3f(1.0f, 1.0f, 9.0f),
                 GfVec3f(0.0f, 1.0f, 9.0f)}),
             geometry, 2, &allocator);
-    context.geomPropSamplers.push_back(
+    context.materialBindings[0].geomPropSamplers.push_back(
         context.primvarMap[TfToken("height")].get());
     rtcSetGeometryUserData(geometry, &context);
     rtcSetGeometryDisplacementFunction(
@@ -1395,7 +1397,7 @@ TestRealCallbackAddsRemovesAndReplacesDisplacement()
     rtcReleaseScene(scene);
     float detachedHeight = -1.0f;
     const bool detachedSampled =
-        context.geomPropSamplers[0]->Sample(
+        context.GetGeometryMaterialBinding().geomPropSamplers[0]->Sample(
             0, 0.5f, 0.5f, &detachedHeight);
 
     rtcReleaseGeometry(geometry);
@@ -1710,6 +1712,8 @@ TestMaterialSyncKeepsStableHandleAndReplacesDisplacementGraph()
     return valid;
 }
 
+HdMaterialNetwork2 _MakeSurfaceVolumeNetwork(bool thinWalled);
+
 bool
 TestGeomPropBindingsRefreshForMeshAndMaterialChanges()
 {
@@ -1780,8 +1784,15 @@ TestGeomPropBindingsRefreshForMeshAndMaterialChanges()
             rtcGetGeometryUserData(prototype))
         : nullptr;
     if (!prototypeContext ||
-        prototypeContext->geomPropSamplers.size() != 1 ||
-        !prototypeContext->geomPropSamplers[0]) {
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers.size() != 1 ||
+        !prototypeContext->GetGeometryMaterialBinding().geomPropSamplers[0]) {
+        return false;
+    }
+    // Retain two records for the same material, with a nonzero default index.
+    // Recompiles and sampler replacements must refresh the unused record too.
+    std::vector<ty::ResolvedMaterialBinding> bindings = prototypeContext->materialBindings;
+    bindings.push_back(bindings.front());
+    if (!prototypeContext->SetMaterialBindings(std::move(bindings), 1)) {
         return false;
     }
     HdRenderPassSharedPtr renderPass = renderDelegate->CreateRenderPass(
@@ -1800,9 +1811,9 @@ TestGeomPropBindingsRefreshForMeshAndMaterialChanges()
         &meshBits, HdReprTokens->refined);
     float updatedValue = 0.0f;
     const bool meshRefreshWorked =
-        prototypeContext->geomPropSamplers.size() == 1 &&
-        prototypeContext->geomPropSamplers[0] &&
-        prototypeContext->geomPropSamplers[0]->Sample(
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers.size() == 1 &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers[0] &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers[0]->Sample(
             0, 0.25f, 0.25f, &updatedValue) &&
         _Close(updatedValue, 0.75f);
 
@@ -1824,34 +1835,34 @@ TestGeomPropBindingsRefreshForMeshAndMaterialChanges()
     const auto secondSamplerIt =
         prototypeContext->primvarMap.find(TfToken("second"));
     const ty::PrimvarLookup lookup{
-        &prototypeContext->geomPropSamplers, 0, 0.25f, 0.25f};
+        &prototypeContext->GetGeometryMaterialBinding().geomPropSamplers, 0, 0.25f, 0.25f};
     ShadingContext shadingContext;
     shadingContext.geomPropLookup = &ty::SamplePrimvar;
     shadingContext.geomPropUserData = &lookup;
     shadingContext.uniformProps =
-        &prototypeContext->geomPropUniformValues;
+        &prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues;
     const SurfaceClosure closure =
-        prototypeContext->material->surfaceGraph->Evaluate(shadingContext);
+        prototypeContext->GetGeometryMaterialBinding().material->surfaceGraph->Evaluate(shadingContext);
     const bool longerMaterialRefreshWorked =
-        prototypeContext->material->geomPropNames ==
+        prototypeContext->GetGeometryMaterialBinding().material->geomPropNames ==
             std::vector<std::string>{"first", "second", "label"} &&
-        prototypeContext->material->geomPropTokens ==
+        prototypeContext->GetGeometryMaterialBinding().material->geomPropTokens ==
             std::vector<TfToken>{
                 TfToken("first"), TfToken("second"), TfToken("label")} &&
-        prototypeContext->geomPropSamplers.size() == 3 &&
-        prototypeContext->geomPropUniformValues.size() == 3 &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers.size() == 3 &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues.size() == 3 &&
         firstSamplerIt != prototypeContext->primvarMap.end() &&
         secondSamplerIt != prototypeContext->primvarMap.end() &&
-        prototypeContext->geomPropSamplers[0] ==
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers[0] ==
             firstSamplerIt->second.get() &&
-        prototypeContext->geomPropSamplers[1] ==
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers[1] ==
             secondSamplerIt->second.get() &&
         erasedUniformSampler == 1 &&
-        prototypeContext->geomPropSamplers[2] == nullptr &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers[2] == nullptr &&
         ValueHolds<std::string>(
-            prototypeContext->geomPropUniformValues[2]) &&
+            prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues[2]) &&
         ValueGet<std::string>(
-            prototypeContext->geomPropUniformValues[2]) == "mesh-label" &&
+            prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues[2]) == "mesh-label" &&
         _Close(closure.roughness, 0.75f) &&
         _Close(closure.baseColor[0], 0.2f) &&
         _Close(closure.baseColor[1], 0.3f) &&
@@ -1865,12 +1876,43 @@ TestGeomPropBindingsRefreshForMeshAndMaterialChanges()
         &delegate, renderDelegate->GetRenderParam(),
         &meshBits, HdReprTokens->refined);
     const bool uniformMeshRefreshWorked =
-        prototypeContext->geomPropUniformValues.size() == 3 &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues.size() == 3 &&
         ValueHolds<std::string>(
-            prototypeContext->geomPropUniformValues[2]) &&
+            prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues[2]) &&
         ValueGet<std::string>(
-            prototypeContext->geomPropUniformValues[2]) ==
+            prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues[2]) ==
             "updated-label";
+
+    HdMaterialNetwork2 reordered = _MakeGeomPropMaterialNetwork(true, true);
+    reordered.nodes[SdfPath("/Material/First")].parameters[TfToken("geomprop")] =
+        VtValue(std::string("second"));
+    reordered.nodes[SdfPath("/Material/Second")].parameters[TfToken("geomprop")] =
+        VtValue(std::string("first"));
+    delegate.UpdateMaterialResource(materialId, VtValue(reordered));
+    materialBits = HdMaterial::DirtyResource;
+    material->Sync(&delegate, renderDelegate->GetRenderParam(), &materialBits);
+    embreeDelegate->RefreshMaterialBindings();
+    bool allRecordsRefreshed = prototypeContext->materialBindings.size() == 2 &&
+        prototypeContext->defaultMaterialBinding == 1;
+    for (ty::ResolvedMaterialBinding const& binding : prototypeContext->materialBindings) {
+        allRecordsRefreshed = allRecordsRefreshed &&
+            binding.material->geomPropTokens ==
+                std::vector<TfToken>{TfToken("second"), TfToken("first"), TfToken("label")} &&
+            binding.geomPropSamplers.size() == 3 &&
+            binding.geomPropSamplers[0] == prototypeContext->primvarMap[TfToken("second")].get() &&
+            binding.geomPropSamplers[1] == prototypeContext->primvarMap[TfToken("first")].get() &&
+            binding.geomPropUniformValues.size() == 3 &&
+            ValueGet<std::string>(binding.geomPropUniformValues[2]) == "updated-label";
+    }
+    delegate.UpdateMaterialResource(materialId, VtValue(_MakeGeomPropMaterialNetwork(false)));
+    materialBits = HdMaterial::DirtyResource;
+    material->Sync(&delegate, renderDelegate->GetRenderParam(), &materialBits);
+    embreeDelegate->RefreshMaterialBindings();
+    for (ty::ResolvedMaterialBinding const& binding : prototypeContext->materialBindings) {
+        allRecordsRefreshed = allRecordsRefreshed && binding.geomPropSamplers.size() == 1 &&
+            binding.geomPropUniformValues.size() == 1 &&
+            binding.geomPropSamplers[0] == prototypeContext->primvarMap[TfToken("first")].get();
+    }
 
     delegate.UpdateMaterialResource(materialId, VtValue());
     materialBits = HdMaterial::DirtyResource;
@@ -1878,13 +1920,438 @@ TestGeomPropBindingsRefreshForMeshAndMaterialChanges()
         &delegate, renderDelegate->GetRenderParam(), &materialBits);
     renderPass->Execute(renderPassState, TfTokenVector());
     const bool failedMaterialRefreshWorked =
-        prototypeContext->material->geomPropNames.empty() &&
-        prototypeContext->material->geomPropTokens.empty() &&
-        prototypeContext->geomPropSamplers.empty() &&
-        prototypeContext->geomPropUniformValues.empty();
+        prototypeContext->GetGeometryMaterialBinding().material->geomPropNames.empty() &&
+        prototypeContext->GetGeometryMaterialBinding().material->geomPropTokens.empty() &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers.empty() &&
+        prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues.empty();
 
-    return meshRefreshWorked && longerMaterialRefreshWorked &&
-        uniformMeshRefreshWorked && failedMaterialRefreshWorked;
+    renderIndex->RemoveSprim(HdPrimTypeTokens->material, materialId);
+    bool clearedBeforeDestruction = true;
+    for (ty::ResolvedMaterialBinding const& binding : prototypeContext->materialBindings) {
+        clearedBeforeDestruction = clearedBeforeDestruction && !binding.material &&
+            binding.geomPropSamplers.empty() && binding.geomPropUniformValues.empty() &&
+            binding.materialId == materialId;
+    }
+    embreeDelegate->RefreshMaterialBindings();
+    renderIndex->InsertSprim(HdPrimTypeTokens->material, &delegate, materialId);
+    HdSprim* const replacement = renderIndex->GetSprim(HdPrimTypeTokens->material, materialId);
+    bool recoveredVolume = replacement != nullptr;
+    TfDiagnosticTrap trap;
+    for (int state = 0; state < 4 && recoveredVolume; ++state) {
+        HdMaterialNetwork2 network = _MakeSurfaceVolumeNetwork(false);
+        if (state == 1 || state == 2) {
+            network.nodes[SdfPath("/Volume")].nodeTypeId = TfToken("ND_invalid_volume");
+        }
+        if (state == 2) {
+            network.nodes[SdfPath("/SurfaceVdf")].parameters[TfToken("absorption")] =
+                VtValue(GfVec3f(-std::log(0.25f)));
+        }
+        delegate.UpdateMaterialResource(materialId, VtValue(network));
+        materialBits = HdMaterial::DirtyResource;
+        replacement->Sync(&delegate, renderDelegate->GetRenderParam(), &materialBits);
+        embreeDelegate->RefreshMaterialBindings();
+        ShadingContext shading;
+        SurfaceClosure closure;
+        float const absorption = state == 1 ? -std::log(0.5f) :
+            state == 2 ? -std::log(0.25f) : 0.1f;
+        recoveredVolume = ty::EvaluateSurfaceMaterial(
+            *prototypeContext, RTCHit{}, shading, EvalOptions{}, &closure) &&
+            _Close(closure.interiorMedium.absorption[0], absorption);
+        if (state == 1) {
+            recoveredVolume = recoveredVolume && trap.GetWarnings().size() == 1 &&
+                trap.GetWarnings()[0].GetCommentary().find(meshId.GetString()) != std::string::npos &&
+                trap.GetWarnings()[0].GetCommentary().find(materialId.GetString()) != std::string::npos;
+        }
+        trap.ClearWarnings();
+    }
+    trap.Clear();
+    return meshRefreshWorked && longerMaterialRefreshWorked && allRecordsRefreshed &&
+        uniformMeshRefreshWorked && failedMaterialRefreshWorked &&
+        clearedBeforeDestruction && recoveredVolume;
+}
+
+// Literal medium values distinguish an absent terminal, explicit vacuum and
+// a failed volume without depending on image thresholds or sampled paths.
+HdMaterialNetwork2
+_MakeSurfaceVolumeNetwork(bool thinWalled = false)
+{
+    HdMaterialNetwork2 network;
+    HdMaterialNode2 surface;
+    surface.nodeTypeId = TfToken("ND_surface");
+    surface.parameters[TfToken("thin_walled")] = VtValue(thinWalled);
+    surface.inputConnections[TfToken("bsdf")] =
+        {HdMaterialConnection2{SdfPath("/Layer"), TfToken("out")}};
+    HdMaterialNode2 diffuse;
+    diffuse.nodeTypeId = TfToken("ND_oren_nayar_diffuse_bsdf");
+    diffuse.parameters[TfToken("color")] = VtValue(GfVec3f(0.2f, 0.4f, 0.6f));
+    network.nodes[SdfPath("/Diffuse")] = diffuse;
+    HdMaterialNode2 surfaceVdf;
+    surfaceVdf.nodeTypeId = TfToken("ND_absorption_vdf");
+    surfaceVdf.parameters[TfToken("absorption")] = VtValue(GfVec3f(-std::log(0.5f)));
+    network.nodes[SdfPath("/SurfaceVdf")] = surfaceVdf;
+    HdMaterialNode2 layer;
+    layer.nodeTypeId = TfToken("ND_layer_vdf");
+    layer.inputConnections[TfToken("top")] =
+        {HdMaterialConnection2{SdfPath("/Diffuse"), TfToken("out")}};
+    layer.inputConnections[TfToken("base")] =
+        {HdMaterialConnection2{SdfPath("/SurfaceVdf"), TfToken("out")}};
+    network.nodes[SdfPath("/Layer")] = layer;
+    network.nodes[SdfPath("/Surface")] = surface;
+    network.terminals[TfToken("surface")] =
+        HdMaterialConnection2{SdfPath("/Surface"), TfToken("out")};
+    HdMaterialNode2 vdf;
+    vdf.nodeTypeId = TfToken("ND_anisotropic_vdf");
+    vdf.parameters[TfToken("absorption")] = VtValue(GfVec3f(0.1f, 0.2f, 0.3f));
+    vdf.parameters[TfToken("scattering")] = VtValue(GfVec3f(0.4f, 0.5f, 0.6f));
+    vdf.parameters[TfToken("anisotropy")] = VtValue(0.25f);
+    network.nodes[SdfPath("/Vdf")] = vdf;
+    HdMaterialNode2 volume;
+    volume.nodeTypeId = TfToken("ND_volume");
+    volume.inputConnections[TfToken("vdf")] =
+        {HdMaterialConnection2{SdfPath("/Vdf"), TfToken("out")}};
+    network.nodes[SdfPath("/Volume")] = volume;
+    network.terminals[TfToken("volume")] =
+        HdMaterialConnection2{SdfPath("/Volume"), TfToken("out")};
+    return network;
+}
+
+bool
+TestSurfaceVolumeCompilationAndRecovery()
+{
+    _EmbreeTestContext test;
+    _MaterialDelegate delegate(test.renderIndex.get());
+    HdEmbreeMaterial material(SdfPath("/MediumMaterial"));
+    ty::MaterialData const* const handle = material.GetRenderMaterial();
+    ty::PrototypeContext prototype;
+    prototype.materialBindings[0].material = handle;
+    RTCHit hit{};
+    hit.primID = 11;
+    ShadingContext shading;
+    shading.faceId = 0;
+
+    for (bool thin : {false, true}) {
+        // Repeated valid -> vacuum -> absent -> invalid -> repaired transitions
+        // share the actual Sprim handle and exercise both mesh representations.
+        for (ty::GeometryKind kind : {ty::GeometryKind::triangleMesh,
+                                     ty::GeometryKind::subdivisionMesh,
+                                     ty::GeometryKind::roundCurve,
+                                     ty::GeometryKind::orientedRibbon}) {
+            prototype.geometryKind = kind;
+            for (int state = 0; state < 5; ++state) {
+                HdMaterialNetwork2 network = _MakeSurfaceVolumeNetwork(thin);
+                if (state == 1) {
+                    network.nodes[SdfPath("/Volume")].inputConnections.clear();
+                } else if (state == 2) {
+                    network.terminals.erase(TfToken("volume"));
+                } else if (state == 3) {
+                    network.nodes[SdfPath("/Volume")].nodeTypeId = TfToken("ND_invalid_volume");
+                }
+                delegate.resource = VtValue(network);
+                HdDirtyBits bits = HdMaterial::AllDirty;
+                material.Sync(&delegate, nullptr, &bits);
+                if (material.GetRenderMaterial() != handle || !handle->surfaceGraph ||
+                    handle->surfaceStatus != CompileStatus::Valid ||
+                    handle->volumeStatus != (state == 2 ? CompileStatus::AbsentTerminal :
+                        state == 3 ? CompileStatus::Invalid : CompileStatus::Valid) ||
+                    (state == 3 && (handle->volumeGraph || handle->volumeDiagnostic.empty()))) {
+                    std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                    return false;
+                }
+                SurfaceClosure closure;
+                bool const evaluated = ty::EvaluateSurfaceMaterial(
+                    prototype, hit, shading, EvalOptions{}, &closure);
+                if (state == 3 &&
+                    (kind == ty::GeometryKind::roundCurve ||
+                     kind == ty::GeometryKind::orientedRibbon)) {
+                    if (evaluated) {
+                        std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                        return false;
+                    }
+                    continue;
+                }
+                bool const surfaceMedium = !thin && (state == 2 || state == 3);
+                bool const independentMedium = !thin && (state == 0 || state == 4);
+                if (!evaluated || closure.hasInteriorMedium != (surfaceMedium || independentMedium) ||
+                    closure.thinWalled != thin || closure.isVolumeBoundary) {
+                    std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                    return false;
+                }
+                for (int channel = 0; channel < 3; ++channel) {
+                    float const absorption = surfaceMedium ? -std::log(0.5f) :
+                        independentMedium ? 0.1f * (channel + 1) : 0.0f;
+                    float const scattering = independentMedium ? 0.4f + 0.1f * channel : 0.0f;
+                    if (!_Close(closure.interiorMedium.absorption[channel], absorption) ||
+                        !_Close(closure.interiorMedium.scattering[channel], scattering)) {
+                        std::printf("    channel %d absorption=%g expected=%g scattering=%g expected=%g\n", channel, closure.interiorMedium.absorption[channel], absorption, closure.interiorMedium.scattering[channel], scattering);
+                        std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                        return false;
+                    }
+                }
+                // The legacy combined graph is a control for all valid states;
+                // independent surface compilation must also match volume removal.
+                MaterialGraph graph = ty::ConvertHdNetworkToMxcppGraph(network);
+                CompileResult combined = EvalGraph::Compile(graph);
+                graph.terminals.erase("volume");
+                CompileResult surfaceControl = EvalGraph::Compile(graph);
+                SurfaceClosure const surfaceOnly = handle->surfaceGraph->Evaluate(shading);
+                SurfaceClosure const control = surfaceControl.graph->Evaluate(shading);
+                if (surfaceOnly.hasInteriorMedium != control.hasInteriorMedium ||
+                    surfaceOnly.interiorMedium.absorption != control.interiorMedium.absorption ||
+                    surfaceOnly.baseColor != control.baseColor) {
+                    std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                    return false;
+                }
+                if (state != 3) {
+                    if (!combined.graph) {
+                        std::printf("    combined compile: %s\n", combined.diagnostic.c_str());
+                        std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                        return false;
+                    }
+                    SurfaceClosure const composed = combined.graph->Evaluate(shading);
+                    if (closure.interiorMedium.absorption != composed.interiorMedium.absorption ||
+                        closure.interiorMedium.scattering != composed.interiorMedium.scattering ||
+                        closure.baseColor != composed.baseColor || closure.opacity != composed.opacity ||
+                        closure.bsdfTree.nodes.size() != composed.bsdfTree.nodes.size()) {
+                        std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                        return false;
+                    }
+                } else if (combined.status != CompileStatus::Invalid) {
+                    std::printf("    surface/volume failure at line %d: state=%d thin=%d kind=%d\n",
+                                __LINE__, state, thin, static_cast<int>(kind));
+                    return false;
+                }
+            }
+        }
+    }
+
+    // Original terminal absence must survive volume-only synthesis, including
+    // vacuum boundaries. Invalid surfaces must never turn into volume-only ones.
+    prototype.geometryKind = ty::GeometryKind::triangleMesh;
+    for (bool vacuum : {false, true}) {
+        HdMaterialNetwork2 network = _MakeSurfaceVolumeNetwork();
+        network.terminals.erase(TfToken("surface"));
+        if (vacuum) {
+            network.nodes[SdfPath("/Volume")].inputConnections.clear();
+        }
+        delegate.resource = VtValue(network);
+        HdDirtyBits bits = HdMaterial::AllDirty;
+        material.Sync(&delegate, nullptr, &bits);
+        SurfaceClosure closure;
+        if (handle->surfaceStatus != CompileStatus::AbsentTerminal || handle->surfaceGraph ||
+            !ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &closure) ||
+            !closure.isVolumeBoundary || closure.opacity != 0.0f ||
+            closure.hasInteriorMedium == vacuum) {
+            return false;
+        }
+    }
+    // Terminal-only models that previously failed the combined compiler keep
+    // their default fallback; their independent surface remains available for
+    // future subset selection. Malformed independent volume is the explicit
+    // exception: a valid mesh surface now survives it.
+    HdMaterialNetwork2 network = _MakeSurfaceVolumeNetwork();
+    HdMaterialNode2 terminalOnly;
+    terminalOnly.nodeTypeId = TfToken("ND_standard_surface_surfaceshader");
+    network.nodes[SdfPath("/Surface")] = terminalOnly;
+    TfDiagnosticTrap trap;
+    delegate.resource = VtValue(network);
+    HdDirtyBits bits = HdMaterial::AllDirty;
+    material.Sync(&delegate, nullptr, &bits);
+    SurfaceClosure closure;
+    bool const rejectedCombination = handle->surfaceGraph && handle->volumeGraph &&
+        !handle->surfaceVolumeCompatible && trap.GetWarnings().size() == 1 &&
+        !ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &closure);
+    trap.ClearWarnings();
+    network.nodes[SdfPath("/Volume")].nodeTypeId = TfToken("ND_invalid_volume");
+    delegate.resource = VtValue(network);
+    bits = HdMaterial::AllDirty;
+    material.Sync(&delegate, nullptr, &bits);
+    bool const recoveredSurface = ty::EvaluateSurfaceMaterial(
+        prototype, hit, shading, EvalOptions{}, &closure);
+    trap.ClearWarnings();
+    network = _MakeSurfaceVolumeNetwork();
+    network.nodes[SdfPath("/Surface")].nodeTypeId = TfToken("ND_invalid_surface");
+    delegate.resource = VtValue(network);
+    bits = HdMaterial::AllDirty;
+    material.Sync(&delegate, nullptr, &bits);
+    bool const invalidSurfaceFallback = handle->surfaceStatus == CompileStatus::Invalid &&
+        !handle->surfaceGraph && handle->volumeGraph &&
+        !ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &closure);
+    trap.Clear();
+    return rejectedCombination && recoveredSurface && invalidSurfaceFallback;
+}
+
+bool
+TestBindingSelectionMoveAndTerminalOwnership()
+{
+    RTCHit hit{};
+    hit.primID = 37;
+    hit.u = 0.2f;
+    hit.v = 0.3f;
+    MaterialGraph geometryGraph;
+    GraphNode density;
+    density.nodeTypeId = "ND_geompropvalue_color3";
+    density.parameters["geomprop"] = Value(std::string("density"));
+    geometryGraph.nodes["/Density"] = density;
+    GraphNode vdf;
+    vdf.nodeTypeId = "ND_anisotropic_vdf";
+    vdf.inputConnections["absorption"] = {{"/Density", "out"}};
+    geometryGraph.nodes["/Vdf"] = vdf;
+    GraphNode volume;
+    volume.nodeTypeId = "ND_volume";
+    volume.inputConnections["vdf"] = {{"/Vdf", "out"}};
+    geometryGraph.nodes["/Volume"] = volume;
+    geometryGraph.terminals["volume"] = {"/Volume", "out"};
+    GraphNode displacement;
+    displacement.nodeTypeId = "ND_displacement_float";
+    displacement.parameters["displacement"] = Value(0.125f);
+    geometryGraph.nodes["/Displacement"] = displacement;
+    geometryGraph.terminals["displacement"] = {"/Displacement", "out"};
+    std::vector<std::string> const geometryNames = CollectGeomPropNames(geometryGraph);
+    CompileResult volumeResult = EvalGraph::Compile(geometryGraph, "volume", geometryNames);
+    CompileResult displacementResult = EvalGraph::Compile(geometryGraph, "displacement", geometryNames);
+
+    MaterialGraph surfaceGraph;
+    GraphNode roughness;
+    roughness.nodeTypeId = "ND_geompropvalue_float";
+    roughness.parameters["geomprop"] = Value(std::string("roughness"));
+    surfaceGraph.nodes["/Roughness"] = roughness;
+    GraphNode surface;
+    surface.nodeTypeId = "UsdPreviewSurface";
+    surface.parameters["emissiveColor"] = Value(Vec3f(0.2f, 0.3f, 0.4f));
+    surface.parameters["opacity"] = Value(0.25f);
+    surface.inputConnections["roughness"] = {{"/Roughness", "out"}};
+    surfaceGraph.nodes["/Surface"] = surface;
+    surfaceGraph.terminals["surface"] = {"/Surface", "out"};
+    std::vector<std::string> const surfaceNames = CollectGeomPropNames(surfaceGraph);
+    CompileResult surfaceResult = EvalGraph::Compile(surfaceGraph, "surface", surfaceNames,
+                                                    SurfaceCompileMode::SurfaceOnly);
+    if (!surfaceResult.graph || !volumeResult.graph || !displacementResult.graph) {
+        return false;
+    }
+    ty::MaterialData geometry;
+    geometry.volumeGraph = volumeResult.graph.get();
+    geometry.volumeStatus = CompileStatus::Valid;
+    geometry.displacementGraph = displacementResult.graph.get();
+    geometry.geomPropTokens = {TfToken("density")};
+    ty::MaterialData selected;
+    selected.surfaceGraph = surfaceResult.graph.get();
+    selected.surfaceStatus = CompileStatus::Valid;
+    selected.geomPropTokens = {TfToken("roughness")};
+    // A subset's independent volume is deliberately unusable with its float
+    // sampler. Selecting it or sharing the wrong table would erase absorption.
+    selected.volumeGraph = volumeResult.graph.get();
+    selected.volumeStatus = CompileStatus::Valid;
+    ty::PrototypeContext prototype;
+    prototype.primvarMap[TfToken("density")] = std::make_unique<ty::ConstantSampler>(
+        TfToken("density"), VtValue(GfVec3f(0.7f, 0.8f, 0.9f)));
+    prototype.primvarMap[TfToken("roughness")] = std::make_unique<ty::ConstantSampler>(
+        TfToken("roughness"), VtValue(0.35f));
+    std::vector<ty::ResolvedMaterialBinding> bindings(2);
+    bindings[0].material = &geometry;
+    bindings[0].geomPropSamplers = {prototype.primvarMap[TfToken("density")].get()};
+    bindings[0].geomPropUniformValues.resize(1);
+    bindings[1].material = &selected;
+    bindings[1].geomPropSamplers = {prototype.primvarMap[TfToken("roughness")].get()};
+    bindings[1].geomPropUniformValues.resize(1);
+    if (!prototype.SetMaterialBindings(std::move(bindings), 0, {1, 1}) ||
+        prototype.SetMaterialBindings({}, 0) ||
+        prototype.SetMaterialBindings(prototype.materialBindings, 2) ||
+        prototype.SetMaterialBindings(prototype.materialBindings, 0, {2})) {
+        return false;
+    }
+    std::vector<ty::ResolvedMaterialBinding> incomplete = prototype.materialBindings;
+    incomplete[1].geomPropSamplers.clear();
+    if (prototype.SetMaterialBindings(std::move(incomplete), 0, {1, 1})) {
+        return false;
+    }
+    // Publish a fresh vector repeatedly, preserving only integer identities.
+    // Sampler ownership is independent of both the old and new record storage.
+    for (int generation = 0; generation < 3; ++generation) {
+        std::vector<ty::ResolvedMaterialBinding> replacement = prototype.materialBindings;
+        replacement.reserve(32 + generation);
+        if (!prototype.SetMaterialBindings(std::move(replacement), 0, {1, 1})) {
+            return false;
+        }
+        ShadingContext shading;
+        shading.faceId = 1;
+        SurfaceClosure camera;
+        SurfaceClosure shadow;
+        EvalOptions visibility;
+        visibility.visibilityOnly = true;
+        if (!ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &camera) ||
+            !ty::EvaluateSurfaceMaterial(prototype, hit, shading, visibility, &shadow) ||
+            !_Close(camera.roughness, 0.35f) ||
+            camera.interiorMedium.absorption != Vec3f(0.7f, 0.8f, 0.9f) ||
+            camera.roughness != shadow.roughness || camera.opacity != shadow.opacity ||
+            camera.emissiveColor != shadow.emissiveColor ||
+            camera.interiorMedium.absorption != shadow.interiorMedium.absorption ||
+            shading.geomPropLookup || shading.geomPropUserData || shading.uniformProps) {
+            return false;
+        }
+        float height = 0.0f;
+        if (!ty::EvaluateDisplacement(&prototype, 1, 0.2f, 0.3f,
+                GfVec3f(0.0f), GfVec3f(0, 0, 1), GfVec3f(1, 0, 0), GfVec3f(0, 1, 0), &height) ||
+            !_Close(height, 0.125f)) {
+            return false;
+        }
+    }
+    if (&prototype.GetSurfaceMaterialBinding(-1) != &prototype.GetGeometryMaterialBinding() ||
+        &prototype.GetSurfaceMaterialBinding(2) != &prototype.GetGeometryMaterialBinding() ||
+        &prototype.GetSurfaceMaterialBinding(std::numeric_limits<int>::max()) !=
+            &prototype.GetGeometryMaterialBinding()) {
+        return false;
+    }
+    prototype.geometryKind = ty::GeometryKind::roundCurve;
+    if (&prototype.GetSurfaceMaterialBinding(1) != &prototype.GetGeometryMaterialBinding()) {
+        return false;
+    }
+    prototype.geometryKind = ty::GeometryKind::subdivisionMesh;
+    selected.surfaceGraph = nullptr;
+    selected.surfaceStatus = CompileStatus::AbsentTerminal;
+    ShadingContext shading;
+    shading.faceId = 1;
+    SurfaceClosure closure;
+    if (ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &closure) ||
+        shading.geomPropLookup || shading.geomPropUserData || shading.uniformProps) {
+        return false; // An assigned volume-only subset is a surface fallback.
+    }
+    prototype.faceMaterialBindings.clear();
+    bool const defaultBoundary =
+        ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &closure) &&
+        closure.isVolumeBoundary && closure.hasInteriorMedium;
+    prototype.SetMaterialBindings(std::vector<ty::ResolvedMaterialBinding>(1));
+    if (!defaultBoundary ||
+        ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &closure)) {
+        return false;
+    }
+
+    // A generated curve segment's local U differs from its authored curve U.
+    // Use a linear probe sampler to observe the actual callback coordinate:
+    // feeding ctx.baryU back into the sampler would interpolate twice.
+    prototype.geometryKind = ty::GeometryKind::roundCurve;
+    prototype.primvarMap[TfToken("roughness")] = std::make_unique<ty::TriangleVertexSampler>(
+        TfToken("roughness"), VtValue(VtFloatArray{0.0f, 1.0f, 0.0f}),
+        VtVec3iArray{GfVec3i(0, 1, 2)});
+    selected.surfaceGraph = surfaceResult.graph.get();
+    selected.surfaceStatus = CompileStatus::Valid;
+    selected.volumeGraph = nullptr;
+    selected.volumeStatus = CompileStatus::AbsentTerminal;
+    std::vector<ty::ResolvedMaterialBinding> curveBindings(1);
+    curveBindings[0].material = &selected;
+    curveBindings[0].geomPropSamplers = {prototype.primvarMap[TfToken("roughness")].get()};
+    curveBindings[0].geomPropUniformValues.resize(1);
+    prototype.SetMaterialBindings(std::move(curveBindings));
+    hit.primID = 0;
+    shading.baryU = 0.8f;
+    return ty::EvaluateSurfaceMaterial(prototype, hit, shading, EvalOptions{}, &closure) &&
+        _Close(closure.roughness, 0.2f);
 }
 
 bool
@@ -1961,21 +2428,21 @@ TestSurfaceAndDisplacementSharePrototypeGeomPropBindings()
             rtcGetGeometryUserData(prototype))
         : nullptr;
     if (!prototypeContext ||
-        prototypeContext->material->geomPropNames !=
+        prototypeContext->GetGeometryMaterialBinding().material->geomPropNames !=
             std::vector<std::string>{"surfaceColor", "height"} ||
-        prototypeContext->geomPropSamplers.size() != 2) {
+        prototypeContext->GetGeometryMaterialBinding().geomPropSamplers.size() != 2) {
         return false;
     }
 
     const ty::PrimvarLookup lookup{
-        &prototypeContext->geomPropSamplers, 0, 0.5f, 0.5f};
+        &prototypeContext->GetGeometryMaterialBinding().geomPropSamplers, 0, 0.5f, 0.5f};
     ShadingContext shadingContext;
     shadingContext.geomPropLookup = &ty::SamplePrimvar;
     shadingContext.geomPropUserData = &lookup;
     shadingContext.uniformProps =
-        &prototypeContext->geomPropUniformValues;
+        &prototypeContext->GetGeometryMaterialBinding().geomPropUniformValues;
     const SurfaceClosure closure =
-        prototypeContext->material->surfaceGraph->Evaluate(shadingContext);
+        prototypeContext->GetGeometryMaterialBinding().material->surfaceGraph->Evaluate(shadingContext);
 
     return _Close(closure.baseColor[0], 0.15f) &&
         _Close(closure.baseColor[1], 0.35f) &&
@@ -3725,6 +4192,10 @@ main()
          &TestMaterialSyncKeepsStableHandleAndReplacesDisplacementGraph},
         {"Subdivision.TestGeomPropBindingsRefreshForMeshAndMaterialChanges",
          &TestGeomPropBindingsRefreshForMeshAndMaterialChanges},
+        {"Subdivision.TestSurfaceVolumeCompilationAndRecovery",
+         &TestSurfaceVolumeCompilationAndRecovery},
+        {"Subdivision.TestBindingSelectionMoveAndTerminalOwnership",
+         &TestBindingSelectionMoveAndTerminalOwnership},
         {"Subdivision.TestSurfaceAndDisplacementSharePrototypeGeomPropBindings",
          &TestSurfaceAndDisplacementSharePrototypeGeomPropBindings},
         {"Subdivision.TestMaterialSyncReportsTerminalFailuresAndSkipsAbsentDisplacement",

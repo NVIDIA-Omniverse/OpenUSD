@@ -669,6 +669,25 @@ HdEmbreeRenderDelegate::CreateFallbackSprim(TfToken const& typeId)
 void
 HdEmbreeRenderDelegate::DestroySprim(HdSprim *sPrim)
 {
+    HdEmbreeMaterial const* const material = dynamic_cast<HdEmbreeMaterial const*>(sPrim);
+    if (material) {
+        // Clear every observer while the Sprim still owns its stable handle.
+        // Retained binding IDs are re-resolved after the material-version bump.
+        static_cast<HdEmbreeRenderParam*>(GetRenderParam())->NotifyMaterialChange();
+        ty::MaterialData const* const handle = material->GetRenderMaterial();
+        {
+            std::lock_guard<std::mutex> lock(_meshRegistryMutex);
+            for (HdEmbreeMesh* mesh : _meshes) {
+                mesh->InvalidateMaterialBinding(handle);
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(_basisCurvesRegistryMutex);
+            for (HdEmbreeBasisCurves* curves : _basisCurves) {
+                curves->InvalidateMaterialBinding(handle);
+            }
+        }
+    }
     delete sPrim;
 }
 

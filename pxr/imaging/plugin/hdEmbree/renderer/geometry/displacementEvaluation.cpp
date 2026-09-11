@@ -423,9 +423,14 @@ ty::EvaluateDisplacement(
     GfVec3f const& dPdv,
     float* displacement)
 {
-    if (!context || !context->material ||
-        !context->material->displacementGraph || !displacement ||
+    if (!context || !displacement ||
         !std::isfinite(u) || !std::isfinite(v) || !_IsFinite(position)) {
+        return false;
+    }
+
+    ty::ResolvedMaterialBinding const& binding =
+        context->GetGeometryMaterialBinding();
+    if (!binding.material || !binding.material->displacementGraph) {
         return false;
     }
 
@@ -489,10 +494,10 @@ ty::EvaluateDisplacement(
     }
 
     ty::PrimvarLookup primvarLookup{
-        &context->geomPropSamplers, primID, u, v};
+        &binding.geomPropSamplers, primID, u, v};
     shadingContext.geomPropLookup = &ty::SamplePrimvar;
     shadingContext.geomPropUserData = &primvarLookup;
-    shadingContext.uniformProps = &context->geomPropUniformValues;
+    shadingContext.uniformProps = &binding.geomPropUniformValues;
 
     if (context->materialEvalServices) {
         shadingContext.textureSystem =
@@ -511,7 +516,7 @@ ty::EvaluateDisplacement(
     shadingContext.hasWorldToObjectTransform = true;
 
     float evaluated = 0.0f;
-    if (!context->material->displacementGraph->EvaluateDisplacement(
+    if (!binding.material->displacementGraph->EvaluateDisplacement(
             shadingContext, &evaluated) || !std::isfinite(evaluated)) {
         return false;
     }

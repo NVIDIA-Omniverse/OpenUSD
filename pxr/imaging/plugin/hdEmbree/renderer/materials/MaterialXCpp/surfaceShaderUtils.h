@@ -197,8 +197,10 @@ ApplyVolumeToSurfaceClosure(
     SurfaceClosure surface,
     const SurfaceClosure& volume)
 {
-    if (!surface.thinWalled && volume.hasInteriorMedium) {
-        surface.hasInteriorMedium = true;
+    // Called only for an authored, successfully evaluated volume. Vacuum is
+    // an explicit override, distinct from an absent or invalid terminal.
+    if (!surface.thinWalled) {
+        surface.hasInteriorMedium = volume.hasInteriorMedium;
         surface.interiorMedium = volume.interiorMedium;
     }
     return surface;
@@ -214,9 +216,13 @@ EvalSurfaceVolumeMaterial(const ParamMap& params)
     // volume-only material. A connected surface still replaces this default.
     const SurfaceClosure volumeOnlyBoundary =
         MakeVolumeSurfaceClosure(VdfClosure{});
-    return ApplyVolumeToSurfaceClosure(
-        Get<SurfaceClosure>(params, surface, volumeOnlyBoundary),
-        Get<SurfaceClosure>(params, volume, MakeEmptySurfaceClosure()));
+    SurfaceClosure closure =
+        Get<SurfaceClosure>(params, surface, volumeOnlyBoundary);
+    return params.Find(volume)
+        ? ApplyVolumeToSurfaceClosure(
+              std::move(closure),
+              Get<SurfaceClosure>(params, volume, MakeEmptySurfaceClosure()))
+        : closure;
 }
 
 inline bool
