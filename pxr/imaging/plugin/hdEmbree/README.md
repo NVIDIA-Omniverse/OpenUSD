@@ -404,6 +404,34 @@ rejected displacement graphs leave the surface undisplaced.
 Unexpected displacement backend failures produce a runtime error and leave the
 affected generated vertex undisplaced.
 
+## GeomSubset surface materials
+
+Coarse triangle meshes support face material assignments from USD
+`materialBind` GeomSubsets, through both legacy USD imaging and native scene
+indices. This includes subdivision control cages rendered at low complexity.
+Every triangle generated from a quad or n-gon uses its authored face's
+material, uniform primvars and `elementId`. Mesh and instance IDs keep their
+existing meaning. Subsets share the mesh geometry and do not introduce seams.
+
+Unassigned faces use the mesh material, or the existing display-color fallback
+when no material is bound. Empty subsets and empty material IDs do not claim
+faces. Invalid indices are ignored; repeated face assignments keep the first
+nonempty material ID in the order delivered by Hydra and issue a mesh warning.
+A selected material that is missing, has no surface terminal, or fails surface
+compilation retains its assignment and uses display-color fallback. It does
+not transfer the face to the mesh material or a later overlapping subset.
+
+Selected surfaces use their own geomprops, textures, normal maps, opacity,
+emission, and existing surface transport. Independent volume and displacement
+remain owned by the mesh material, even when all faces belong to subsets.
+Subset independent volume/displacement terminals are ignored with a warning;
+surface-internal VDF and SSS remain available. Material and indices edits take
+effect on the first render after synchronization and reset accumulated samples.
+
+Native subdivision geometry at higher complexity, edge/point subsets and
+BasisCurves subsets are not yet supported. Hydra's explicit unlit display mode
+continues to show `displayColor` without evaluating materials.
+
 ## Hydra wireframe display
 
 hdEmbree honors the standard mesh `wireOnSurf`, `refinedWireOnSurf`, `wire`,

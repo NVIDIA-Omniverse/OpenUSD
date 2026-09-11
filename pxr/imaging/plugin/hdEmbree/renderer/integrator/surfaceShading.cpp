@@ -7,6 +7,7 @@
 // Hit interpretation and shading-context construction.
 
 #include <renderer/geometry/curveSamplers.h>
+#include <renderer/geometry/meshHit.h>
 #include <renderer/geometry/meshSamplers.h>
 #include <renderer/geometry/normalTransforms.h>
 #include <renderer/geometry/primvarSampling.h>
@@ -501,20 +502,11 @@ ty::Renderer::_TryDecodeHitIdentity(
     }
     case ty::GeometryKind::triangleMesh:
     case ty::GeometryKind::subdivisionMesh:
-        if (prototypeContext->primitiveParams.empty()) {
-            if (rayHit.hit.primID > static_cast<unsigned int>(
-                    std::numeric_limits<int32_t>::max())) {
-                return false;
-            }
-            identity.elementId = static_cast<int32_t>(rayHit.hit.primID);
-        } else {
-            if (rayHit.hit.primID >=
-                prototypeContext->primitiveParams.size()) {
-                return false;
-            }
-            identity.elementId =
-                HdMeshUtil::DecodeFaceIndexFromCoarseFaceParam(
-                    prototypeContext->primitiveParams[rayHit.hit.primID]);
+        if (!ty::DecodeMeshFaceId(
+                prototypeContext->primitiveParams,
+                prototypeContext->faceVertexCounts.size(), rayHit.hit.primID,
+                &identity.elementId)) {
+            return false;
         }
         break;
     }

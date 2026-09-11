@@ -33,8 +33,6 @@
 PXR_NAMESPACE_OPEN_SCOPE
 namespace ty {
 
-using MaterialBindingIndex = uint32_t;
-
 /// Reserved ray ID used only by owner-prototype SSS boundary queries. Such
 /// rays must see both sides of the closed surface regardless of display cull
 /// style, while ordinary renderer rays always use ID zero.
@@ -152,8 +150,8 @@ struct PrototypeContext
     PrimvarSampler const* bitangentSampler = nullptr;
     PrimvarSampler const* computedTangentSampler = nullptr;
     PrimvarSampler const* computedBitangentSampler = nullptr;
-    /// Optional primitive-to-coarse-face data consumed by the elementId AOV.
-    /// Empty storage falls back to the raw Embree primitive ID.
+    /// Triangle-to-authored-face parameters shared by material/face identity.
+    /// Native subdivision uses empty storage and direct authored face IDs.
     VtIntArray primitiveParams;
     /// Complete binding snapshots are published only while rendering stops.
     /// Workers borrow a const record for one call, never across vector moves.

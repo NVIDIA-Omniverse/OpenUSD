@@ -37,6 +37,7 @@
 #include <limits>
 #include <mutex>
 #include <numeric>       // std::iota
+#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -794,6 +795,46 @@ HdEmbreeMesh::_ResolveGeomPropBindings()
                 GetId().GetText(), geometry.materialId.GetText(), diagnostic.c_str());
     }
     _volumeDiagnostic = diagnosticKey;
+
+    // Surface failures retain the chosen subset ID. Diagnose once per changed
+    // snapshot while stopped; workers only see immutable fallback records.
+    std::ostringstream subsetDiagnostic;
+    subsetDiagnostic << _subsetAssignment.diagnostic;
+    HdGeomSubsets const& subsets = _topology.GetGeomSubsets();
+    for (size_t i = 0; i < _subsetAssignment.subsetBindings.size(); ++i) {
+        ty::MaterialBindingIndex const index = _subsetAssignment.subsetBindings[i];
+        if (index == 0 || index >= context->materialBindings.size()) {
+            continue;
+        }
+        ty::ResolvedMaterialBinding const& binding = context->materialBindings[index];
+        ty::MaterialData const* const material = binding.material;
+        std::string reason;
+        if (!material) {
+            reason = "material Sprim is missing; using displayColor/default surface; ";
+        } else {
+            if (material->surfaceStatus == mxcpp::CompileStatus::AbsentTerminal) {
+                reason += "surface terminal is absent; using displayColor/default surface; ";
+            } else if (material->surfaceStatus == mxcpp::CompileStatus::Invalid) {
+                reason += "surface compile failed: " + material->surfaceDiagnostic +
+                    "; using displayColor/default surface; ";
+            }
+            if (material->displacementStatus != mxcpp::CompileStatus::AbsentTerminal) {
+                reason += "subset displacement terminal is ignored; ";
+            }
+            if (material->volumeStatus != mxcpp::CompileStatus::AbsentTerminal) {
+                reason += "subset independent volume terminal is ignored; ";
+            }
+        }
+        if (!reason.empty()) {
+            subsetDiagnostic << "subset " << subsets[i].id << " material "
+                             << binding.materialId << ": " << reason;
+        }
+    }
+    std::string const summary = subsetDiagnostic.str();
+    if (!summary.empty() && summary != _subsetDiagnostic) {
+        TF_WARN("Mesh %s GeomSubset: %s", GetId().GetText(), summary.c_str());
+    }
+    _subsetDiagnostic = summary;
 }
 
 void
@@ -901,6 +942,11 @@ HdEmbreeMesh::GetInitialDirtyBitsMask() const
 HdDirtyBits
 HdEmbreeMesh::_PropagateDirtyBits(HdDirtyBits bits) const
 {
+    // Legacy binding edits dirty the material ID, but subset IDs live in
+    // topology. Request the topology before the scene delegate's Sync.
+    if (bits & HdChangeTracker::DirtyMaterialId) {
+        bits |= HdChangeTracker::DirtyTopology;
+    }
     return bits;
 }
 
@@ -1852,17 +1898,31 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         _tangentFrameValid = false;
     }
 
-    if (HdChangeTracker::IsTopologyDirty(*dirtyBits, id)) {
+    bool geometryTopologyChanged = false;
+    bool const topologyDirty = HdChangeTracker::IsTopologyDirty(*dirtyBits, id);
+    if (topologyDirty) {
         // When pulling a new topology, we don't want to overwrite the
         // refine level or subdiv tags, which are provided separately by the
         // scene delegate, so we save and restore them.
         PxOsdSubdivTags subdivTags = _topology.GetSubdivTags();
         int refineLevel = _topology.GetRefineLevel();
-        _topology = HdMeshTopology(GetMeshTopology(sceneDelegate), refineLevel);
-        _topology.SetSubdivTags(subdivTags);
-        _adjacencyValid = false;
-        _surfaceDerivativesValid = false;
-        _tangentFrameValid = false;
+        HdMeshTopology topology(GetMeshTopology(sceneDelegate), refineLevel);
+        topology.SetSubdivTags(subdivTags);
+        // HdMeshTopology equality includes subsets. Compare only geometry
+        // here so assignment edits preserve geometry, BVH and sampler owners.
+        geometryTopologyChanged =
+            !(topology.GetPxOsdMeshTopology() == _topology.GetPxOsdMeshTopology()) ||
+            topology.GetInvisiblePoints() != _topology.GetInvisiblePoints() ||
+            topology.GetInvisibleFaces() != _topology.GetInvisibleFaces();
+        if (geometryTopologyChanged) {
+            _topology = std::move(topology);
+            _adjacencyValid = false;
+            _surfaceDerivativesValid = false;
+            _tangentFrameValid = false;
+        } else {
+            // In particular, retain the arrays borrowed by native subdivision.
+            _topology.SetGeomSubsets(topology.GetGeomSubsets());
+        }
     }
     if (HdChangeTracker::IsSubdivTagsDirty(*dirtyBits, id)) {
         _topology.SetSubdivTags(sceneDelegate->GetSubdivTags(id));
@@ -1947,7 +2007,7 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     // this function is called, so that the embree mesh is always created.
     bool newMesh = false;
     if (_rtcMeshId == RTC_INVALID_GEOMETRY_ID ||
-        HdChangeTracker::IsTopologyDirty(*dirtyBits, id) ||
+        geometryTopologyChanged ||
         (doRefine &&
          HdChangeTracker::IsSubdivTagsDirty(*dirtyBits, id)) ||
         (doRefine && requiresRefinedGeometryRebuild) ||
@@ -2025,7 +2085,7 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         _prototypeContext->triangleIndices = &_triangulatedIndices;
         _prototypeContext->points = &_points;
         _prototypeContext->primitiveParams = (_refined ?
-            _trianglePrimitiveParams : VtIntArray());
+            VtIntArray() : _trianglePrimitiveParams);
         _prototypeContext->faceVertexCounts =
             _topology.GetFaceVertexCounts();
         _prototypeContext->faceVertexOffsets.clear();
@@ -2148,7 +2208,7 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     // behavior.
     if (!_smoothNormals && !authoredNormals) {
         ty::PrototypeContext *ctx = _prototypeContext.get();
-        ctx->primvarMap.erase(HdTokens->normals);
+        bool const removedNormals = ctx->primvarMap.erase(HdTokens->normals) != 0;
         ctx->triangleNormalSampler = nullptr;
         ctx->triangleNormalSamplerKind =
             ty::TriangleCornerSamplerKind::none;
@@ -2156,7 +2216,9 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         // Force the smooth normals code to rebuild the "normals" primvar the
         // next time smooth normals is enabled.
         _normalsValid = false;
-        _tangentFrameValid = false;
+        if (removedNormals) {
+            _tangentFrameValid = false;
+        }
     }
 
     // Populate primvars if they've changed or we recreated the mesh.
@@ -2203,16 +2265,17 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         _UpdateSurfaceDerivativeCache();
     }
 
-    if (!_refined && (!_tangentFrameValid || newMesh)) {
+    bool const tangentFrameChanged = !_refined && (!_tangentFrameValid || newMesh);
+    if (tangentFrameChanged) {
         _UpdateTangentFrameCache();
     }
 
-    if (!_refined && _tangentFrameValid) {
+    if (tangentFrameChanged && _tangentFrameValid) {
         _CreatePrimvarSampler(_tokensComputedTangent, VtValue(_computedTangents),
                               HdInterpolationFaceVarying, false);
         _CreatePrimvarSampler(_tokensComputedBitangent, VtValue(_computedBitangents),
                               HdInterpolationFaceVarying, false);
-    } else {
+    } else if (_refined || !_tangentFrameValid) {
         ty::PrototypeContext* ctx = _prototypeContext.get();
         if (ctx) {
             ctx->computedTangentSampler = nullptr;
@@ -2229,13 +2292,23 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
 
     // Bind material before committing the prototype scene: Embree invokes
     // the displacement callback during scene commit.
-    if ((*dirtyBits & HdChangeTracker::DirtyMaterialId) || newMesh) {
-        if (_geometry) {
-            SdfPath const materialId = sceneDelegate->GetMaterialId(id);
-            SetMaterialId(materialId);
-            _prototypeContext->materialBindings[
-                _prototypeContext->defaultMaterialBinding].materialId = materialId;
+    bool const materialIdDirty = *dirtyBits & HdChangeTracker::DirtyMaterialId;
+    if (materialIdDirty) {
+        SetMaterialId(sceneDelegate->GetMaterialId(id));
+    }
+    if (topologyDirty || materialIdDirty || newMesh) {
+        // Native subdivision face assignment belongs to the refined follow-up.
+        // Preserve its existing geometry binding until that path is validated.
+        _subsetAssignment = HdEmbreeAssignGeomSubsets(
+            _topology.GetFaceVertexCounts().size(), GetMaterialId(),
+            _refined ? HdGeomSubsets() : _topology.GetGeomSubsets());
+        std::vector<ty::ResolvedMaterialBinding> bindings(
+            _subsetAssignment.materialPaths.size());
+        for (size_t i = 0; i < bindings.size(); ++i) {
+            bindings[i].materialId = _subsetAssignment.materialPaths[i];
         }
+        _prototypeContext->SetMaterialBindings(
+            std::move(bindings), 0, _subsetAssignment.faceBindings);
     }
     _ResolveGeomPropBindings();
     ty::PrototypeContext* const prototypeContext =
@@ -2318,9 +2391,16 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         HdChangeTracker::DirtyInstanceIndex |
         HdChangeTracker::DirtyTransform |
         HdChangeTracker::DirtyCategories;
+    HdDirtyBits geometryDirtyBits = *dirtyBits;
+    if (!geometryTopologyChanged) {
+        geometryDirtyBits &= ~HdChangeTracker::DirtyTopology;
+    }
+    if (!prototypeContext->displaced) {
+        geometryDirtyBits &= ~HdChangeTracker::DirtyMaterialId;
+    }
     const bool prototypeDirty = newMesh ||
         displacementStateChanged ||
-        ((*dirtyBits & ~instanceOnlyBits) != HdChangeTracker::Clean) ||
+        ((geometryDirtyBits & ~instanceOnlyBits) != HdChangeTracker::Clean) ||
         (HdChangeTracker::IsTransformDirty(*dirtyBits, id) &&
          prototypeContext->displaced);
     if (prototypeDirty) {

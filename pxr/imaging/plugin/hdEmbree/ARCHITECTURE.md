@@ -577,8 +577,34 @@ face tables nor renderer state retain pointers into the binding vector.
 `GetGeometryMaterialBinding()` supplies the binding for independent volume
 and displacement.
 Empty face tables explicitly select the default in constant time. Curves
-always use the default. Production currently registers just one default
-binding; GeomSubset extraction and face assignment are subsequent work.
+and native subdivision currently use only that default. Coarse mesh Sync
+passes ordered `HdGeomSubsets` to `HdEmbreeAssignGeomSubsets()`, a pure helper
+that returns material paths, face/subset indices and aggregated diagnostics.
+Slot zero is the geometry binding; subset paths deduplicate within subsequent
+slots. A path shared with the mesh still has a distinct subset record so
+surface-only failure policy cannot synthesize a default volume boundary.
+Invalid indices are discarded before access. The first nonempty material ID
+claims a face even if its Sprim/surface later fails; later overlapping subsets
+cannot replace it. Empty indices/IDs do not claim faces. The mesh retains
+authored subset IDs for stopped-sync diagnostics; workers never resolve paths
+or emit subset warnings.
+
+`DecodeMeshFaceId()` validates both primitive-parameter access and authored face
+bounds. Coarse geometry supplies `trianglePrimitiveParams`; native subdivision
+uses direct face numbering. Uniform sampling and surface interaction identity
+share the decoder, and the interaction feeds surface selection, `faceId` and
+`elementId`. Geometry samplers still receive the raw Embree primitive ID.
+
+Legacy `DirtyMaterialId` propagates `DirtyTopology` before delegate Sync because
+subset material IDs live inside topology. Geometry-change detection compares
+the PxOsd topology and visibility arrays separately from subsets. Assignment
+edits on a retained rprim preserve the prototype context address, geometry
+handles, shared topology buffers, normal/derivative/tangent caches, and existing
+samplers. Upstream USD legacy binding relationship edits can instead remove
+and repopulate the rprim; those follow normal finalization and population. The
+completed binding snapshot is resolved after any actual sampler changes and before
+rendering resumes. Subset terminal status warnings are aggregated on the mesh
+and suppressed while the same diagnostic remains current.
 
 Sync stops rendering before graph, sampler or binding mutation. Finish sampler
 replacement first, then re-resolve every retained material path and rebuild

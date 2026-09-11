@@ -7,6 +7,8 @@
 #ifndef PXR_IMAGING_PLUGIN_HD_EMBREE_MESH_H
 #define PXR_IMAGING_PLUGIN_HD_EMBREE_MESH_H
 
+#include "geomSubset.h"
+
 #include <renderer/embreeCompat.h>
 #include <renderer/geometry/meshSamplers.h>
 #include <renderer/lights/lightLinking.h>
@@ -186,6 +188,8 @@ protected:
 private:
     HdRenderIndex* _renderIndex = nullptr; // RenderIndex outlives its Rprims.
     std::string _volumeDiagnostic;
+    HdEmbreeGeomSubsetAssignment _subsetAssignment;
+    std::string _subsetDiagnostic;
     // One record owns all state for one top-level Embree instance. Embree
     // borrows the stable address owned by context for geometry user data.
     struct _Instance {

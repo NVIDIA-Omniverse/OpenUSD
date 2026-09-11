@@ -57,6 +57,8 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
     _renderMaterial.volumeGraph = nullptr;
     _renderMaterial.surfaceStatus = mxcpp::CompileStatus::AbsentTerminal;
     _renderMaterial.volumeStatus = mxcpp::CompileStatus::AbsentTerminal;
+    _renderMaterial.displacementStatus = mxcpp::CompileStatus::AbsentTerminal;
+    _renderMaterial.surfaceDiagnostic.clear();
     _renderMaterial.volumeDiagnostic.clear();
     _renderMaterial.surfaceVolumeCompatible = true;
     _renderMaterial.displacementGraph = nullptr;
@@ -128,6 +130,7 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
             mxcpp::EvalGraph::Compile(
                 mxcppGraph, "volume", _renderMaterial.geomPropNames);
         _renderMaterial.surfaceStatus = surfaceResult.status;
+        _renderMaterial.surfaceDiagnostic = surfaceResult.diagnostic;
         _renderMaterial.volumeStatus = volumeResult.status;
         _renderMaterial.volumeDiagnostic = volumeResult.diagnostic;
         if (volumeResult.status == mxcpp::CompileStatus::Valid) {
@@ -152,6 +155,7 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
             mxcpp::EvalGraph::Compile(
                 mxcppGraph, "displacement",
                 _renderMaterial.geomPropNames);
+        _renderMaterial.displacementStatus = displacementResult.status;
         if (surfaceResult.status == mxcpp::CompileStatus::Valid) {
             _surfaceGraph = std::move(surfaceResult.graph);
             if (!surfaceResult.diagnostic.empty()) {

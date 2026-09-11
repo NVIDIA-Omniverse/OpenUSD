@@ -14,6 +14,7 @@
 #include "pxr/usd/sdf/path.h"
 #include "pxr/pxr.h"
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,8 @@ PXR_NAMESPACE_OPEN_SCOPE
 namespace ty {
 
 class PrimvarSampler;
+
+using MaterialBindingIndex = uint32_t;
 
 /// Sprim-owned stable handle. Graphs are non-owning observers of the Sprim's
 /// unique_ptrs; replacement and destruction require stopped render workers.
@@ -32,6 +35,8 @@ struct MaterialData
     /// Status refers to the original terminal, before surface/volume synthesis.
     ::mxcpp::CompileStatus surfaceStatus = ::mxcpp::CompileStatus::AbsentTerminal;
     ::mxcpp::CompileStatus volumeStatus = ::mxcpp::CompileStatus::AbsentTerminal;
+    ::mxcpp::CompileStatus displacementStatus = ::mxcpp::CompileStatus::AbsentTerminal;
+    std::string surfaceDiagnostic;
     std::string volumeDiagnostic;
     /// Preserve the default material's existing combined-terminal support.
     /// Some models compile as terminals but are not registered graph nodes.

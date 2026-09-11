@@ -113,6 +113,7 @@ public:
                            VtIntArray const& primitiveParams)
         : _buffer(name, value)
         , _sampler(_buffer)
+        , _faceCount(_buffer.GetNumElements())
         , _primitiveParams(primitiveParams) {}
 
     /// Constructor.
@@ -121,7 +122,8 @@ public:
     UniformSampler(TfToken const& name,
                            VtValue const& value)
         : _buffer(name, value)
-        , _sampler(_buffer) {}
+        , _sampler(_buffer)
+        , _faceCount(_buffer.GetNumElements()) {}
 
     /// Sample the primvar at an (element, u, v) location. For uniform
     /// primvars, optionally look up the authored face index in
@@ -140,6 +142,7 @@ public:
 private:
     HdVtBufferSource const _buffer;
     BufferSampler const _sampler;
+    size_t const _faceCount;
     VtIntArray const _primitiveParams;
 };
 
