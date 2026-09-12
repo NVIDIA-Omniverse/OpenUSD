@@ -447,6 +447,7 @@ pxr_build_test(testHdEmbreeMesh
     LIBRARIES
         gf
         hd
+        hdsi
         hdEmbree
         sdf
         tf

@@ -406,12 +406,16 @@ affected generated vertex undisplaced.
 
 ## GeomSubset surface materials
 
-Coarse triangle meshes support face material assignments from USD
+Triangle and native subdivision meshes support face material assignments from USD
 `materialBind` GeomSubsets, through both legacy USD imaging and native scene
-indices. This includes subdivision control cages rendered at low complexity.
-Every triangle generated from a quad or n-gon uses its authored face's
+indices. This includes subdivision control cages at low complexity and
+Catmull-Clark/bilinear surfaces at higher complexity.
+Every triangle or subdivision region from a quad or n-gon uses its authored face's
 material, uniform primvars and `elementId`. Mesh and instance IDs keep their
 existing meaning. Subsets share the mesh geometry and do not introduce seams.
+Refinement preserves discrete material boundaries without interpolating neighboring
+materials. Subsets leave the limit surface, creases, holes and adaptive levels
+unchanged, and share the prototype when instanced.
 
 Unassigned faces use the mesh material, or the existing display-color fallback
 when no material is bound. Empty subsets and empty material IDs do not claim
@@ -427,10 +431,12 @@ remain owned by the mesh material, even when all faces belong to subsets.
 Subset independent volume/displacement terminals are ignored with a warning;
 surface-internal VDF and SSS remain available. Material and indices edits take
 effect on the first render after synchronization and reset accumulated samples.
+Editing a subset-only material preserves a retained mesh's displacement geometry.
+When a subset shares the mesh material, edits to that material still update the
+mesh displacement once across all faces.
 
-Native subdivision geometry at higher complexity, edge/point subsets and
-BasisCurves subsets are not yet supported. Hydra's explicit unlit display mode
-continues to show `displayColor` without evaluating materials.
+Edge/point subsets and BasisCurves subsets are not supported. Hydra's explicit
+unlit display mode continues to show `displayColor` without evaluating materials.
 
 ## Hydra wireframe display
 

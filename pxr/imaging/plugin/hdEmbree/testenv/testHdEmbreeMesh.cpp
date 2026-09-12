@@ -13,6 +13,8 @@
 #include <renderer/geometry/context.h>
 #include <renderer/geometry/meshHit.h>
 #include <renderer/geometry/meshSamplers.h>
+#include <renderer/geometry/primvarSampling.h>
+#include <renderer/geometry/surfaceDerivatives.h>
 #include <renderer/geometry/surfaceMaterial.h>
 #include <renderer/integrator/sss.h>
 #include <renderer/renderer.h>
@@ -20,13 +22,16 @@
 
 #include "pxr/base/tf/diagnostic.h"
 #include "pxr/base/tf/diagnosticMgr.h"
+#include "pxr/imaging/hd/camera.h"
 #include "pxr/imaging/hd/renderIndex.h"
 #include "pxr/imaging/hd/renderPass.h"
 #include "pxr/imaging/hd/renderPassState.h"
 #include "pxr/imaging/hd/renderThread.h"
 #include "pxr/imaging/hd/unitTestDelegate.h"
+#include "pxr/imaging/hdsi/legacyDisplayStyleOverrideSceneIndex.h"
 #include "pxr/imaging/pxOsd/tokens.h"
 #include "pxr/usd/sdf/layer.h"
+#include "pxr/usd/sdf/types.h"
 #include "pxr/usd/usd/attribute.h"
 #include "pxr/usd/usd/relationship.h"
 #include "pxr/usd/usd/stage.h"
@@ -99,6 +104,11 @@ public:
     {
         ++topologyReads;
         HdMeshTopology topology = HdUnitTestDelegate::GetMeshTopology(id);
+        if (!orientation.IsEmpty()) {
+            topology = HdMeshTopology(topology.GetScheme(), orientation,
+                topology.GetFaceVertexCounts(), topology.GetFaceVertexIndices(),
+                topology.GetRefineLevel());
+        }
         topology.SetGeomSubsets(subsets);
         topology.SetHoleIndices(holes);
         return topology;
@@ -106,6 +116,19 @@ public:
 
     HdGeomSubsets subsets;
     VtIntArray holes;
+    TfToken orientation;
+    HdCullStyle cullStyle = HdCullStyleDontCare;
+    HdCullStyle GetCullStyle(SdfPath const&) override { return cullStyle; }
+    PxOsdSubdivTags tags;
+    VtVec3fArray editedPoints;
+    PxOsdSubdivTags GetSubdivTags(SdfPath const&) override { return tags; }
+    VtValue Get(SdfPath const& id, TfToken const& key) override
+    {
+        if (key == HdTokens->points && !editedPoints.empty()) {
+            return VtValue(editedPoints);
+        }
+        return HdUnitTestDelegate::Get(id, key);
+    }
     bool doubleSided = false;
     bool GetDoubleSided(SdfPath const& id) override
     {
@@ -122,8 +145,11 @@ struct _Context
         HdRenderIndex::New(&renderer, HdDriverVector())};
     _Scene scene{index.get(), SdfPath::AbsoluteRootPath()};
     SdfPath meshId{"/Mesh"};
+    TfToken repr;
 
-    _Context()
+    explicit _Context(TfToken const& scheme = PxOsdOpenSubdivTokens->none)
+        : repr(scheme == PxOsdOpenSubdivTokens->none
+            ? HdReprTokens->smoothHull : HdReprTokens->refined)
     {
         // Separate polygons give every fan triangle an unambiguous probe.
         scene.AddMesh(meshId, GfMatrix4f(1.0f), VtVec3fArray{
@@ -133,7 +159,8 @@ struct _Context
             {12, 0, -2}, {14, 0, -2}, {14, 2, -2}, {12, 2, -2}},
             VtIntArray{4, 5, 3, 4},
             VtIntArray{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
-            false, SdfPath(), PxOsdOpenSubdivTokens->none);
+            false, SdfPath(), scheme);
+        scene.SetRefineLevel(meshId, 2);
         scene.AddPrimvar(meshId, TfToken("faceNumber"),
             VtValue(VtFloatArray{0, 1, 2, 3}), HdInterpolationUniform, TfToken());
     }
@@ -151,9 +178,9 @@ struct _Context
 
     void Sync(HdDirtyBits bits = HdChangeTracker::AllSceneDirtyBits)
     {
-        Mesh()->InitRepr(&scene, HdReprTokens->smoothHull, &bits);
+        Mesh()->InitRepr(&scene, repr, &bits);
         bits = Mesh()->PropagateRprimDirtyBits(bits);
-        Mesh()->Sync(&scene, renderer.GetRenderParam(), &bits, HdReprTokens->smoothHull);
+        Mesh()->Sync(&scene, renderer.GetRenderParam(), &bits, repr);
         rtcCommitScene(Root());
     }
 
@@ -287,20 +314,25 @@ void TestAssignments()
     CHECK(result.faceBindings[0] != 0);
 
     int decoded = -7;
-    CHECK(ty::DecodeMeshFaceId({}, 4, 3, &decoded) && decoded == 3);
-    CHECK(!ty::DecodeMeshFaceId({}, 4, 4, &decoded) && decoded == 3);
-    CHECK(!ty::DecodeMeshFaceId({}, 0, 0, &decoded));
-    CHECK(!ty::DecodeMeshFaceId(VtIntArray{-1}, 4, 0, &decoded));
-    CHECK(!ty::DecodeMeshFaceId(VtIntArray{16}, 4, 0, &decoded));
-    CHECK(!ty::DecodeMeshFaceId(VtIntArray{0}, 4, 1, &decoded));
-    CHECK(!ty::DecodeMeshFaceId({}, 4, std::numeric_limits<unsigned int>::max(), &decoded));
+    ty::GeometryKind const subdiv = ty::GeometryKind::subdivisionMesh;
+    ty::GeometryKind const triangle = ty::GeometryKind::triangleMesh;
+    CHECK(ty::DecodeMeshFaceId(subdiv, {}, 4, 3, &decoded) && decoded == 3);
+    CHECK(!ty::DecodeMeshFaceId(subdiv, {}, 4, 4, &decoded) && decoded == 3);
+    CHECK(!ty::DecodeMeshFaceId(subdiv, {}, 0, 0, &decoded));
+    CHECK(!ty::DecodeMeshFaceId(triangle, VtIntArray{-1}, 4, 0, &decoded));
+    CHECK(!ty::DecodeMeshFaceId(triangle, VtIntArray{16}, 4, 0, &decoded));
+    CHECK(!ty::DecodeMeshFaceId(triangle, VtIntArray{0}, 4, 1, &decoded));
+    CHECK(!ty::DecodeMeshFaceId(subdiv, {}, 4, std::numeric_limits<unsigned int>::max(), &decoded));
+    CHECK(!ty::DecodeMeshFaceId(triangle, {}, 4, 0, &decoded));
+    CHECK(!ty::DecodeMeshFaceId(ty::GeometryKind::roundCurve, {}, 4, 0, &decoded));
+    CHECK(ty::DecodeMeshFaceId(subdiv, VtIntArray{0}, 4, 2, &decoded) && decoded == 2);
 }
 
 mxcpp::SurfaceClosure _Evaluate(
     ty::PrototypeContext const& prototype, unsigned int triangle, bool* outValid = nullptr)
 {
     mxcpp::ShadingContext shading;
-    CHECK(ty::DecodeMeshFaceId(prototype.primitiveParams,
+    CHECK(ty::DecodeMeshFaceId(prototype.geometryKind, prototype.primitiveParams,
         prototype.faceVertexCounts.size(), triangle, &shading.faceId));
     RTCHit hit{};
     hit.primID = triangle;
@@ -398,9 +430,9 @@ void _AddVolume(HdMaterialNetwork2* network, GfVec3f absorption)
     network->terminals[TfToken("volume")] = {SdfPath("/Volume"), TfToken("out")};
 }
 
-void TestSubsetTerminalPolicy()
+void TestSubsetTerminalPolicy(TfToken const& scheme)
 {
-    _Context context;
+    _Context context(scheme);
     SdfPath const materialId("/Selected");
     GfVec3f const color(0.3f, 0.4f, 0.5f);
     context.Material(SdfPath("/Base"), _Surface(GfVec3f(0.2f)));
@@ -494,9 +526,9 @@ void TestSubsetTerminalPolicy()
         prototype->GetGeometryMaterialBinding().material);
 }
 
-void TestSelectedGeompropsAndVolume()
+void TestSelectedGeompropsAndVolume(TfToken const& scheme)
 {
-    _Context context;
+    _Context context(scheme);
     context.scene.BindMaterial(context.meshId, SdfPath("/Base"));
     context.scene.subsets = {_Subset("/A", "/A_Material", {0, 2}),
         _Subset("/B", "/B_Material", {1, 3})};
@@ -531,7 +563,8 @@ void TestSelectedGeompropsAndVolume()
             VtValue(i == 0 ? VtFloatArray{0.1f, 0.2f, 0.3f, 0.4f} : VtFloatArray{0.5f, 0.6f, 0.7f, 0.8f}),
             HdInterpolationUniform, TfToken());
         context.scene.AddPrimvar(context.meshId, TfToken("opacity" + suffix),
-            VtValue(i == 0 ? 0.25f : 0.75f), HdInterpolationConstant, TfToken());
+            i == 0 ? VtValue(0.25f) : VtValue(VtFloatArray(16, 0.75f)),
+            i == 0 ? HdInterpolationConstant : HdInterpolationVarying, TfToken());
         context.scene.AddPrimvar(context.meshId, TfToken("tint" + suffix),
             VtValue(VtVec3fArray(16, i == 0 ? GfVec3f(0.2f, 0.4f, 0.6f) : GfVec3f(0.6f, 0.4f, 0.2f))),
             i == 0 ? HdInterpolationVertex : HdInterpolationFaceVarying, TfToken());
@@ -547,15 +580,20 @@ void TestSelectedGeompropsAndVolume()
     unsigned int const faceTriangles[] = {0, 2, 5, 6};
     float const roughness[] = {0.1f, 0.6f, 0.3f, 0.8f};
     for (int face = 0; face < 4; ++face) {
-        mxcpp::SurfaceClosure const closure = _Evaluate(*prototype, faceTriangles[face]);
+        unsigned int const primitive = prototype->refined ? face : faceTriangles[face];
+        mxcpp::SurfaceClosure const closure = _Evaluate(*prototype, primitive);
         CHECK(std::abs(closure.roughness - roughness[face]) < 1e-5f);
         CHECK(std::abs(closure.opacity - (face % 2 == 0 ? 0.25f : 0.75f)) < 1e-5f);
         CHECK(_Close(closure.baseColor, face % 2 == 0 ? GfVec3f(0.2f, 0.4f, 0.6f) : GfVec3f(0.6f, 0.4f, 0.2f)));
         CHECK(_Close(closure.normal, face % 2 == 0 ? GfVec3f(0.6f, 0, 0.8f) : GfVec3f(0, 0.6f, 0.8f)));
         CHECK(_Close(closure.interiorMedium.absorption, GfVec3f(0.15f)));
         GfVec2f st;
-        CHECK(prototype->primvarMap.at(TfToken("st"))->Sample(faceTriangles[face], 0.2f, 0.3f, &st));
-        CHECK((st - GfVec2f(face == 2 ? 0.2f : 0.5f)).GetLength() < 1e-5f);
+        CHECK(prototype->primvarMap.at(TfToken("st"))->Sample(primitive, 0.2f, 0.3f, &st));
+        if (!prototype->refined) {
+            CHECK((st - GfVec2f(face == 2 ? 0.2f : 0.5f)).GetLength() < 1e-5f);
+        } else {
+            CHECK(std::isfinite(st[0]) && std::isfinite(st[1]));
+        }
     }
     // All faces are assigned, but vacuum still comes from the mesh owner.
     _AddVolume(&base, GfVec3f(0));
@@ -564,9 +602,9 @@ void TestSelectedGeompropsAndVolume()
     CHECK(!_Evaluate(*prototype, 0).hasInteriorMedium);
 }
 
-void TestSurfaceMediumPrecedence()
+void TestSurfaceMediumPrecedence(TfToken const& scheme)
 {
-    _Context context;
+    _Context context(scheme);
     HdMaterialNetwork2 surface;
     HdMaterialNode2 diffuse;
     diffuse.nodeTypeId = TfToken("ND_oren_nayar_diffuse_bsdf");
@@ -653,11 +691,12 @@ _ProbeResult _RenderLitProbe(_Context& context, GfVec3d const& eye)
     return result;
 }
 
-void TestTransportAcrossSubsets()
+void TestTransportAcrossSubsets(TfToken const& scheme)
 {
-    _Context context;
+    _Context context(scheme);
     context.scene.Remove(context.meshId);
-    context.scene.AddCube(context.meshId, GfMatrix4f(1.0f), false, SdfPath(), PxOsdOpenSubdivTokens->none);
+    context.scene.AddCube(context.meshId, GfMatrix4f(1.0f), false, SdfPath(), scheme);
+    context.scene.SetRefineLevel(context.meshId, 2);
     context.scene.doubleSided = true;
     context.Sync();
     ty::PrototypeContext* const prototype = context.Prototype();
@@ -675,8 +714,8 @@ void TestTransportAcrossSubsets()
     RTCRayHit const entryHit = trace(3, -1);
     RTCRayHit const backHit = trace(-3, 1);
     int entryFace = -1, backFace = -1;
-    CHECK(ty::DecodeMeshFaceId(prototype->primitiveParams, 6, entryHit.hit.primID, &entryFace));
-    CHECK(ty::DecodeMeshFaceId(prototype->primitiveParams, 6, backHit.hit.primID, &backFace));
+    CHECK(ty::DecodeMeshFaceId(prototype->geometryKind, prototype->primitiveParams, 6, entryHit.hit.primID, &entryFace));
+    CHECK(ty::DecodeMeshFaceId(prototype->geometryKind, prototype->primitiveParams, 6, backHit.hit.primID, &backFace));
     CHECK(entryFace != backFace);
     VtIntArray exits;
     for (int face = 0; face < 6; ++face) { if (face != entryFace) { exits.push_back(face); } }
@@ -708,7 +747,7 @@ void TestTransportAcrossSubsets()
     ty::InstanceContext const* const instance = static_cast<ty::InstanceContext const*>(
         rtcGetGeometryUserData(rtcGetGeometry(context.Root(), entryHit.hit.instID[0])));
     ty::SssInput input;
-    input.posEntryWld = GfVec3f(0, 0, 1 - 1e-4f);
+    input.posEntryWld = GfVec3f(0, 0, 3 - entryHit.ray.tfar - 1e-4f);
     input.normalShdEntryGuideWldOut = GfVec3f(0, 0, 1);
     input.dirEntryWld = GfVec3f(0, 0, -1);
     input.albedo = GfVec3f(entryClosure.subsurfaceColor.x, entryClosure.subsurfaceColor.y, entryClosure.subsurfaceColor.z);
@@ -723,7 +762,7 @@ void TestTransportAcrossSubsets()
         ty::SssOutput const output = ty::RandomWalkSSS(input, sampler.RootDomain(), context.Root());
         if (!output.success) { continue; }
         int face = -1;
-        CHECK(ty::DecodeMeshFaceId(prototype->primitiveParams, 6, output.exitPrimId, &face));
+        CHECK(ty::DecodeMeshFaceId(prototype->geometryKind, prototype->primitiveParams, 6, output.exitPrimId, &face));
         if (face == entryFace) { continue; }
         crossed = true;
         CHECK(prototype->GetSurfaceMaterialBinding(face).materialId == SdfPath("/Exit"));
@@ -778,13 +817,373 @@ void TestHolesKeepAuthoredFaceIds()
     int const expected[] = {0, 0, 2, 3, 3};
     for (unsigned int i = 0; i < 5; ++i) {
         int face = -1;
-        CHECK(ty::DecodeMeshFaceId(prototype->primitiveParams, 4, i, &face));
+        CHECK(ty::DecodeMeshFaceId(prototype->geometryKind, prototype->primitiveParams, 4, i, &face));
         CHECK(face == expected[i]);
     }
     CHECK(prototype->faceMaterialBindings.size() == 4);
     CHECK(prototype->GetSurfaceMaterialBinding(2).materialId == SdfPath("/Red"));
     CHECK(_RenderElement(context.renderer, GfVec3f(5.0f, 0.5f, -2)) == -1);
     CHECK(_RenderElement(context.renderer, GfVec3f(9.0f, 0.5f, -2)) == 2);
+}
+
+// Probe actual Embree intersections and production limit-frame evaluation.
+// Keep raw primitive/U/V for sampling and decode only the material/face identity.
+struct _SurfaceProbe
+{
+    RTCRayHit hit{};
+    GfVec3f normal{0}, dPdu{0}, dPdv{0};
+};
+
+_SurfaceProbe _Probe(_Context& context, GfVec3f const& pos,
+                    GfVec3f const& dir = GfVec3f(0, 0, -1))
+{
+    _SurfaceProbe result;
+    result.hit.ray.org_x = pos[0];
+    result.hit.ray.org_y = pos[1];
+    result.hit.ray.org_z = pos[2];
+    result.hit.ray.dir_x = dir[0];
+    result.hit.ray.dir_y = dir[1];
+    result.hit.ray.dir_z = dir[2];
+    result.hit.ray.tfar = 100;
+    result.hit.ray.mask = 0xffffffffu;
+    result.hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+    rtcIntersect1(context.Root(), &result.hit);
+    if (result.hit.hit.geomID == RTC_INVALID_GEOMETRY_ID) { return result; }
+    ty::InstanceContext const* const instance = static_cast<ty::InstanceContext*>(
+        rtcGetGeometryUserData(rtcGetGeometry(context.Root(), result.hit.hit.instID[0])));
+    ty::PrototypeContext const* const prototype = static_cast<ty::PrototypeContext*>(
+        rtcGetGeometryUserData(rtcGetGeometry(instance->rootScene, result.hit.hit.geomID)));
+    result.normal = ty::ResolveObjectSpaceNormal(
+        prototype, instance->rootScene, result.hit.hit.geomID, result.hit);
+    if (prototype->refined) {
+        GfVec3f dNdu, dNdv;
+        ty::ComputeSubdivSurfaceDerivatives(prototype, instance->rootScene,
+            result.hit.hit.geomID, result.hit.hit.primID, result.hit.hit.u,
+            result.hit.hit.v, result.normal, &result.dPdu, &result.dPdv, &dNdu, &dNdv);
+    }
+    return result;
+}
+
+void _CheckSameSurface(_SurfaceProbe const& before, _SurfaceProbe const& after)
+{
+    CHECK(before.hit.hit.geomID == after.hit.hit.geomID);
+    CHECK(before.hit.hit.primID == after.hit.hit.primID);
+    CHECK(before.hit.ray.tfar == after.hit.ray.tfar);
+    CHECK(before.hit.hit.u == after.hit.hit.u && before.hit.hit.v == after.hit.hit.v);
+    CHECK(before.hit.hit.Ng_x == after.hit.hit.Ng_x);
+    CHECK(before.hit.hit.Ng_y == after.hit.hit.Ng_y);
+    CHECK(before.hit.hit.Ng_z == after.hit.hit.Ng_z);
+    CHECK(before.normal == after.normal);
+    CHECK(before.dPdu == after.dPdu && before.dPdv == after.dPdv);
+}
+
+void TestRefinedFaceIdentity(TfToken const& scheme)
+{
+    _Context context(scheme);
+    context.Material(SdfPath("/Base"), _Surface(GfVec3f(0.2f)));
+    context.Material(SdfPath("/Red"), _Surface(GfVec3f(0.8f, 0.1f, 0.1f)));
+    context.Material(SdfPath("/Blue"), _Surface(GfVec3f(0.1f, 0.1f, 0.8f)));
+    context.scene.BindMaterial(context.meshId, SdfPath("/Base"));
+    context.Sync();
+    std::vector<GfVec3f> origins;
+    std::vector<unsigned int> faces;
+    size_t offset = 0;
+    for (int count : context.Prototype()->faceVertexCounts) {
+        GfVec3f center(0);
+        for (int i = 0; i < count; ++i) { center += context.Mesh()->GetPoints()[offset + i]; }
+        center /= static_cast<float>(count);
+        for (int i = 0; i < count; ++i) {
+            GfVec3f pos = 0.75f * center + 0.25f * context.Mesh()->GetPoints()[offset + i];
+            pos[2] = 3;
+            origins.push_back(pos);
+        }
+        offset += count;
+    }
+    faces = {0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2, 3, 3, 3, 3};
+    SdfPath const expected[] = {SdfPath("/Red"), SdfPath("/Blue"), SdfPath("/Red"), SdfPath("/Base")};
+    for (int state = 0; state < 4; ++state) {
+        // Repeat with a hole, new points/refine level and camera-adaptive levels.
+        context.scene.subsets.clear();
+        if (state == 1) { context.scene.holes = VtIntArray{1}; }
+        if (state == 2) {
+            context.scene.editedPoints = context.Mesh()->GetPoints();
+            for (GfVec3f& point : context.scene.editedPoints) { point[2] += 0.15f; }
+            context.scene.SetRefineLevel(context.meshId, 3);
+        }
+        context.Sync(HdChangeTracker::DirtyTopology |
+            (state == 2 ? HdChangeTracker::DirtyPoints | HdChangeTracker::DirtyDisplayStyle : 0));
+        if (state == 3) {
+            GfMatrix4d view(1.0), projection(1.0);
+            view.SetTranslate(GfVec3d(-7, -1, 0));
+            projection.SetScale(GfVec3d(0.125, 0.5, 1));
+            CHECK(context.Mesh()->UpdateSubdivisionLevels(view, projection,
+                GfRect2i(GfVec2i(0), 256, 256)));
+            rtcCommitScene(context.Root());
+        }
+        ty::PrototypeContext* const prototype = context.Prototype();
+        CHECK(prototype->geometryKind == ty::GeometryKind::subdivisionMesh);
+        CHECK(prototype->primitiveParams.empty());
+        std::vector<_SurfaceProbe> baseline;
+        for (GfVec3f const& pos : origins) { baseline.push_back(_Probe(context, pos)); }
+        uint64_t const commits = context.Mesh()->GetPrototypeCommitCount();
+        std::vector<float> const levels = *prototype->subdivisionLevels;
+        ty::PrimvarSampler const* const uniform = prototype->primvarMap.at(TfToken("faceNumber")).get();
+        context.scene.subsets = {_Subset("/A", "/Red", {0, 2}), _Subset("/B", "/Blue", {1})};
+        context.Sync(HdChangeTracker::DirtyTopology);
+        CHECK(context.Prototype() == prototype);
+        CHECK(context.Mesh()->GetPrototypeCommitCount() == commits);
+        CHECK(*prototype->subdivisionLevels == levels);
+        CHECK(prototype->primvarMap.at(TfToken("faceNumber")).get() == uniform);
+        CHECK(prototype->faceMaterialBindings.size() == 4);
+        for (size_t i = 0; i < origins.size(); ++i) {
+            _SurfaceProbe const probe = _Probe(context, origins[i]);
+            _CheckSameSurface(baseline[i], probe);
+            if (state > 0 && faces[i] == 1) {
+                CHECK(probe.hit.hit.geomID == RTC_INVALID_GEOMETRY_ID);
+                continue;
+            }
+            CHECK(probe.hit.hit.geomID != RTC_INVALID_GEOMETRY_ID);
+            CHECK(probe.hit.hit.primID == faces[i]);
+            float value = -1;
+            CHECK(uniform->Sample(probe.hit.hit.primID, probe.hit.hit.u, probe.hit.hit.v, &value));
+            CHECK(value == faces[i]);
+            CHECK(prototype->GetSurfaceMaterialBinding(faces[i]).materialId == expected[faces[i]]);
+            CHECK(_RenderElement(context.renderer, origins[i]) == static_cast<int>(faces[i]));
+        }
+    }
+    // Repr switches reconstruct geometry but preserve the authored assignment.
+    for (TfToken const& repr : {HdReprTokens->smoothHull, HdReprTokens->refined,
+                               HdReprTokens->hull, HdReprTokens->refined}) {
+        context.repr = repr;
+        context.Sync(HdChangeTracker::DirtyRepr);
+        CHECK(context.Prototype()->GetSurfaceMaterialBinding(2).materialId == SdfPath("/Red"));
+        CHECK(_RenderElement(context.renderer, origins[9]) == 2);
+    }
+}
+
+void TestRefinedConnectedSurface(TfToken const& scheme)
+{
+    // Shared vertices, creases and corner tags must retain the same limit
+    // surface and normals when neighboring faces acquire different materials.
+    _Context context(scheme);
+    context.scene.Remove(context.meshId);
+    context.scene.AddCube(context.meshId, GfMatrix4f(1.0f), false, SdfPath(), scheme);
+    context.scene.SetRefineLevel(context.meshId, 2);
+    context.Material(SdfPath("/Red"), _Surface(GfVec3f(1, 0, 0)));
+    context.Material(SdfPath("/Blue"), _Surface(GfVec3f(0, 0, 1)));
+    GfVec3f const origins[] = {{0.13f, 0.21f, 3}, {0.13f, 0.21f, -3},
+        {3, 0.13f, 0.21f}, {-3, 0.13f, 0.21f}, {0.13f, 3, 0.21f}, {0.13f, -3, 0.21f}};
+    GfVec3f const dirs[] = {{0, 0, -1}, {0, 0, 1}, {-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}};
+    for (TfToken const& rule : {PxOsdOpenSubdivTokens->none,
+            PxOsdOpenSubdivTokens->edgeOnly, PxOsdOpenSubdivTokens->edgeAndCorner}) {
+        context.scene.tags.SetVertexInterpolationRule(rule);
+        context.scene.tags.SetCreaseIndices(VtIntArray{0, 1});
+        context.scene.tags.SetCreaseLengths(VtIntArray{2});
+        context.scene.tags.SetCreaseWeights(VtFloatArray{2});
+        context.scene.tags.SetCornerIndices(VtIntArray{3});
+        context.scene.tags.SetCornerWeights(VtFloatArray{1});
+        context.scene.subsets.clear();
+        context.Sync();
+        std::vector<_SurfaceProbe> baseline;
+        for (size_t i = 0; i < 6; ++i) {
+            baseline.push_back(_Probe(context, origins[i], dirs[i]));
+            CHECK(baseline.back().hit.hit.geomID != RTC_INVALID_GEOMETRY_ID);
+        }
+        context.scene.subsets = {_Subset("/A", "/Red", {0, 2, 4}), _Subset("/B", "/Blue", {1, 3, 5})};
+        uint64_t const commits = context.Mesh()->GetPrototypeCommitCount();
+        context.Sync(HdChangeTracker::DirtyTopology);
+        CHECK(context.Mesh()->GetPrototypeCommitCount() == commits);
+        for (size_t i = 0; i < 6; ++i) {
+            _SurfaceProbe const probe = _Probe(context, origins[i], dirs[i]);
+            _CheckSameSurface(baseline[i], probe);
+            CHECK(context.Prototype()->GetSurfaceMaterialBinding(probe.hit.hit.primID).materialId ==
+                SdfPath(probe.hit.hit.primID % 2 ? "/Blue" : "/Red"));
+        }
+    }
+}
+
+void _AddDisplacement(HdMaterialNetwork2* network, float value)
+{
+    HdMaterialNode2 displacement;
+    displacement.nodeTypeId = TfToken("ND_displacement_float");
+    displacement.parameters[TfToken("displacement")] = VtValue(value);
+    network->nodes[SdfPath("/Displacement")] = displacement;
+    network->terminals[TfToken("displacement")] = {SdfPath("/Displacement"), TfToken("out")};
+}
+
+void TestRefinedDisplacementOwnership(TfToken const& scheme)
+{
+    _Context context(scheme);
+    HdMaterialNetwork2 base = _Surface(GfVec3f(0.2f));
+    HdMaterialNetwork2 subset = _Surface(GfVec3f(0.8f, 0.1f, 0.1f));
+    _AddDisplacement(&base, 0.125f);
+    _AddDisplacement(&subset, 0.75f);
+    context.Material(SdfPath("/Base"), base);
+    context.Material(SdfPath("/Red"), subset);
+    context.scene.BindMaterial(context.meshId, SdfPath("/Base"));
+    context.scene.subsets = {_Subset("/A", "/Red", {0, 1, 2, 3})};
+    context.Sync();
+    const auto update = [&]() {
+        context.Mesh()->RefreshMaterialBindings();
+        bool const changed = context.Mesh()->UpdateSubdivisionLevels(
+            GfMatrix4d(1), GfMatrix4d(1), GfRect2i(GfVec2i(0), 32, 32));
+        rtcCommitScene(context.Root());
+        return changed;
+    };
+    update();
+    uint64_t commits = context.Mesh()->GetPrototypeCommitCount();
+    _SurfaceProbe const before = _Probe(context, GfVec3f(1, 1, 3));
+    CHECK(std::abs(before.hit.ray.tfar - 4.875f) < 1e-5f);
+    _Warnings warnings;
+    _AddDisplacement(&subset, -0.5f);
+    context.Material(SdfPath("/Red"), subset);
+    CHECK(!update());
+    CHECK(context.Mesh()->GetPrototypeCommitCount() == commits);
+    _CheckSameSurface(before, _Probe(context, GfVec3f(1, 1, 3)));
+    // DirtyMaterialId includes subset-only edits even on a displaced mesh.
+    context.scene.subsets[0].indices = VtIntArray{0, 2};
+    context.Sync(HdChangeTracker::DirtyMaterialId);
+    CHECK(context.Mesh()->GetPrototypeCommitCount() == commits);
+    CHECK(!update());
+
+    _AddDisplacement(&base, -0.25f);
+    context.Material(SdfPath("/Base"), base);
+    CHECK(update());
+    CHECK(context.Mesh()->GetPrototypeCommitCount() == ++commits);
+    CHECK(std::abs(_Probe(context, GfVec3f(1, 1, 3)).hit.ray.tfar - 5.25f) < 1e-5f);
+    CHECK(!update());
+    base.terminals.erase(TfToken("displacement"));
+    context.Material(SdfPath("/Base"), base);
+    CHECK(update());
+    CHECK(context.Mesh()->GetPrototypeCommitCount() == ++commits);
+    CHECK(!context.Prototype()->displaced);
+    CHECK(std::abs(_Probe(context, GfVec3f(1, 1, 3)).hit.ray.tfar - 5.0f) < 1e-5f);
+    // Sharing the mesh material still applies displacement only once to all faces.
+    context.scene.subsets[0].materialId = SdfPath("/Base");
+    context.Sync(HdChangeTracker::DirtyMaterialId);
+    CHECK(context.Mesh()->GetPrototypeCommitCount() == commits);
+    _AddDisplacement(&base, 0.25f);
+    context.Material(SdfPath("/Base"), base);
+    CHECK(update());
+    CHECK(context.Mesh()->GetPrototypeCommitCount() == ++commits);
+    for (float x : {1.0f, 5.5f, 9.0f, 13.0f}) {
+        CHECK(std::abs(_Probe(context, GfVec3f(x, 1, 3)).hit.ray.tfar - 4.75f) < 1e-5f);
+    }
+    CHECK(!update());
+    // Material destruction/recreation must survive allocator address reuse.
+    uint64_t const revision = context.Prototype()->GetGeometryMaterialBinding().material->revision;
+    context.index->RemoveSprim(HdPrimTypeTokens->material, SdfPath("/Base"));
+    CHECK(update());
+    CHECK(!context.Prototype()->displaced);
+    context.Material(SdfPath("/Base"), base);
+    CHECK(update());
+    CHECK(context.Prototype()->GetGeometryMaterialBinding().material->revision != revision);
+    CHECK(std::abs(_Probe(context, GfVec3f(1, 1, 3)).hit.ray.tfar - 4.75f) < 1e-5f);
+    CHECK(warnings.errors.empty());
+}
+
+void TestRefinedPrimvarSeams(TfToken const& scheme)
+{
+    _Context context(scheme);
+    context.scene.Remove(context.meshId);
+    context.scene.AddMesh(context.meshId, GfMatrix4f(1),
+        VtVec3fArray{{0,0,-2}, {1,0,-2}, {2.5f,0,-2}, {0,1,-2}, {1,1,-2}, {2.5f,1,-2}},
+        VtIntArray{4,4}, VtIntArray{0,1,4,3,1,2,5,4}, false, SdfPath(), scheme);
+    context.scene.SetRefineLevel(context.meshId, 2);
+    context.scene.tags.SetFaceVaryingInterpolationRule(PxOsdOpenSubdivTokens->all);
+    context.scene.AddPrimvar(context.meshId, TfToken("seamA"),
+        VtValue(VtFloatArray{0,0.2f,0.6f,0.8f}), HdInterpolationFaceVarying,
+        TfToken(), VtIntArray{0,1,1,0,2,3,3,2});
+    context.scene.AddPrimvar(context.meshId, TfToken("seamB"),
+        VtValue(VtFloatArray{0.3f,0.9f}), HdInterpolationFaceVarying,
+        TfToken(), VtIntArray{0,0,1,1,1,1,0,0});
+    context.scene.AddPrimvar(context.meshId, TfToken("st"),
+        VtValue(VtVec2fArray{{0,0}, {1,0}, {1,1}, {0,1}, {2,0}, {2,1}}),
+        HdInterpolationFaceVarying, TfToken(), VtIntArray{0,1,2,3,1,4,5,2});
+    context.scene.AddPrimvar(context.meshId, TfToken("uvB"),
+        VtValue(VtVec2fArray{{0,0}, {0,1}, {1,1}, {1,0}, {2,2}, {2,3}, {3,3}, {3,2}}),
+        HdInterpolationFaceVarying, TfToken());
+    HdMaterialNetwork2 material = _Surface(GfVec3f(0.5f));
+    HdMaterialNode2 roughness;
+    roughness.nodeTypeId = TfToken("ND_geompropvalue_float");
+    roughness.parameters[TfToken("geomprop")] = VtValue(std::string("seamA"));
+    material.nodes[SdfPath("/Roughness")] = roughness;
+    material.nodes[SdfPath("/Surface")].inputConnections[TfToken("roughness")] =
+        {{SdfPath("/Roughness"), TfToken("out")}};
+    context.Material(SdfPath("/A"), material);
+    material.nodes[SdfPath("/Roughness")].parameters[TfToken("geomprop")] = VtValue(std::string("seamB"));
+    context.Material(SdfPath("/B"), material);
+    context.scene.subsets = {_Subset("/Left", "/A", {0}), _Subset("/Right", "/B", {1})};
+    context.Sync();
+    ty::PrototypeContext* const prototype = context.Prototype();
+    CHECK(std::abs(_Evaluate(*prototype, 0).roughness - 0.04f) < 1e-5f);
+    CHECK(std::abs(_Evaluate(*prototype, 1).roughness - 0.72f) < 1e-5f);
+    for (unsigned int face : {0u, 1u}) {
+        GfVec2f st, uvB;
+        CHECK(prototype->primvarMap.at(TfToken("st"))->Sample(face, 0.37f, 0.41f, &st));
+        CHECK(prototype->primvarMap.at(TfToken("uvB"))->Sample(face, 0.37f, 0.41f, &uvB));
+        CHECK((st - GfVec2f(face + 0.37f, 0.41f)).GetLength() < 1e-5f);
+        CHECK((uvB - (GfVec2f(0.41f, 0.37f) + GfVec2f(2.0f * face))).GetLength() < 1e-5f);
+    }
+    ty::PrimvarSampler const* const sampler = prototype->primvarMap.at(TfToken("seamB")).get();
+    uint64_t const commits = context.Mesh()->GetPrototypeCommitCount();
+    context.Material(SdfPath("/A"), material);
+    context.Mesh()->RefreshMaterialBindings();
+    CHECK(std::abs(_Evaluate(*prototype, 0).roughness - 0.48f) < 1e-5f);
+    CHECK(prototype->GetSurfaceMaterialBinding(0).geomPropSamplers[0] == sampler);
+    CHECK(prototype->GetSurfaceMaterialBinding(1).geomPropSamplers[0] == sampler);
+    CHECK(context.Mesh()->GetPrototypeCommitCount() == commits);
+}
+
+void TestRefinedOrientation(TfToken const& scheme)
+{
+    for (TfToken const& orientation : {HdTokens->rightHanded, HdTokens->leftHanded}) {
+        _Context context(scheme);
+        context.scene.orientation = orientation;
+        context.Material(SdfPath("/Red"), _Surface(GfVec3f(1,0,0)));
+        context.scene.subsets = {_Subset("/A", "/Red", {0})};
+        for (bool doubleSided : {false, true}) {
+            context.scene.doubleSided = doubleSided;
+            context.scene.cullStyle = HdCullStyleBackUnlessDoubleSided;
+            context.Sync();
+            for (float side : {-1.0f, 1.0f}) {
+                _SurfaceProbe const probe = _Probe(context, GfVec3f(1,1,-2 + side), GfVec3f(0,0,-side));
+                bool const front = (side > 0) == (orientation == HdTokens->rightHanded);
+                CHECK((probe.hit.hit.geomID != RTC_INVALID_GEOMETRY_ID) == (doubleSided || front));
+                if (doubleSided || front) {
+                    CHECK(probe.hit.hit.primID == 0);
+                    CHECK(_Close(_Evaluate(*context.Prototype(), probe.hit.hit.primID).baseColor, GfVec3f(1,0,0)));
+                }
+            }
+        }
+    }
+}
+
+void TestRefinedInstancing(TfToken const& scheme)
+{
+    _Context context(scheme);
+    context.Material(SdfPath("/Red"), _Surface(GfVec3f(1, 0, 0)));
+    context.scene.subsets = {_Subset("/A", "/Red", {0, 1, 2, 3})};
+    SdfPath const instancerId("/Instances");
+    context.scene.AddInstancer(instancerId);
+    context.scene.UpdateInstancer(context.meshId, instancerId);
+    context.scene.SetInstancerProperties(instancerId, VtIntArray{0,0},
+        VtVec3fArray{{1,1,1}, {2,1,0.5f}}, VtVec4fArray{{1,0,0,0}, {1,0,0,0}},
+        VtVec3fArray{{0,0,0}, {20,0,0}});
+    context.Sync();
+    ty::InstanceContext const* const first = static_cast<ty::InstanceContext*>(
+        rtcGetGeometryUserData(rtcGetGeometry(context.Root(), 0)));
+    ty::InstanceContext const* const second = static_cast<ty::InstanceContext*>(
+        rtcGetGeometryUserData(rtcGetGeometry(context.Root(), 1)));
+    CHECK(first->rootScene == second->rootScene);
+    _SurfaceProbe const left = _Probe(context, GfVec3f(1,1,3));
+    _SurfaceProbe const right = _Probe(context, GfVec3f(22,1,3));
+    CHECK(left.hit.hit.geomID == right.hit.hit.geomID);
+    CHECK(left.hit.hit.primID == 0 && right.hit.hit.primID == 0);
+    CHECK(left.hit.hit.instID[0] != right.hit.hit.instID[0]);
+    CHECK(_Close(_Evaluate(*context.Prototype(), right.hit.hit.primID).baseColor, GfVec3f(1,0,0)));
+    CHECK(std::abs(left.hit.ray.tfar - 5.0f) < 1e-5f);
+    CHECK(std::abs(right.hit.ray.tfar - 4.0f) < 1e-5f);
 }
 
 struct _UsdWorld
@@ -797,10 +1196,11 @@ struct _UsdWorld
         HdRenderIndex::New(&renderer, HdDriverVector())};
     std::unique_ptr<UsdImagingDelegate> legacy;
     UsdImagingSceneIndexRefPtr native;
+    HdsiLegacyDisplayStyleOverrideSceneIndexRefPtr displayStyle;
     UsdStageRefPtr stage;
     HdRenderPassSharedPtr pass;
 
-    explicit _UsdWorld(bool sceneIndex)
+    _UsdWorld(bool sceneIndex, TfToken const& scheme)
     {
         SdfLayerRefPtr const layer = SdfLayer::CreateAnonymous(".usda");
         CHECK(layer->ImportFromString(R"USD(#usda 1.0
@@ -831,6 +1231,11 @@ def Material "Blue" {
         token outputs:surface
     }
 }
+def Camera "Camera" {
+    token projection = "orthographic"
+    float horizontalAperture = 10
+    float verticalAperture = 10
+}
 def Mesh "Mesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
     uniform token subdivisionScheme = "none"
     int[] faceVertexCounts = [4, 4]
@@ -855,27 +1260,33 @@ def Mesh "Mesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
 )USD"));
         stage = UsdStage::Open(layer);
         CHECK(stage);
+        CHECK(stage->GetPrimAtPath(SdfPath("/Mesh"))
+            .GetAttribute(TfToken("subdivisionScheme")).Set(scheme));
         if (sceneIndex) {
             HdEmbreeRendererPlugin plugin;
             native = UsdImagingSceneIndex::New(plugin.GetSceneIndexCreateArgs(), {});
-            index->InsertSceneIndex(native, SdfPath::AbsoluteRootPath());
+            displayStyle = HdsiLegacyDisplayStyleOverrideSceneIndex::New(native);
+            displayStyle->SetRefineLevelFallback(2);
+            index->InsertSceneIndex(displayStyle, SdfPath::AbsoluteRootPath());
             native->SetStage(stage);
         } else {
             legacy = std::make_unique<UsdImagingDelegate>(index.get(), SdfPath::AbsoluteRootPath());
             legacy->Populate(stage->GetPseudoRoot());
             legacy->SetTime(UsdTimeCode::Default());
+            legacy->SetRefineLevelFallback(2);
         }
         renderer.SetRenderSetting(
             HdEmbreeRenderSettingsTokens->convergedSamplesPerPixel, VtValue(4));
         pass = renderer.CreateRenderPass(index.get(), HdRprimCollection(
-            HdTokens->geometry, HdReprSelector(HdReprTokens->smoothHull)));
+            HdTokens->geometry, HdReprSelector(scheme == PxOsdOpenSubdivTokens->none
+                ? HdReprTokens->smoothHull : HdReprTokens->refined)));
     }
 
     ~_UsdWorld()
     {
         pass.reset();
         if (native) {
-            index->RemoveSceneIndex(native);
+            index->RemoveSceneIndex(displayStyle);
         }
     }
 
@@ -904,12 +1315,13 @@ def Mesh "Mesh" (prepend apiSchemas = ["MaterialBindingAPI"]) {
     }
 };
 
-void TestUsdLiveEdits(bool sceneIndex)
+void TestUsdLiveEdits(bool sceneIndex, TfToken const& scheme)
 {
-    _UsdWorld world(sceneIndex);
+    _UsdWorld world(sceneIndex, scheme);
     world.Sync();
     ty::PrototypeContext* const prototype = world.Prototype();
-    CHECK(prototype->geometryKind == ty::GeometryKind::triangleMesh);
+    CHECK(prototype->geometryKind == (scheme == PxOsdOpenSubdivTokens->none
+        ? ty::GeometryKind::triangleMesh : ty::GeometryKind::subdivisionMesh));
     CHECK(prototype->GetSurfaceMaterialBinding(0).materialId == SdfPath("/Red"));
     CHECK(prototype->GetSurfaceMaterialBinding(1).materialId == SdfPath("/Blue"));
     // Record the actual bridge input order; a legacy emulation bridge is not
@@ -928,6 +1340,9 @@ void TestUsdLiveEdits(bool sceneIndex)
     binding.renderBuffer = &color;
     binding.clearValue = VtValue(GfVec4f(0));
     HdRenderPassStateSharedPtr state = world.renderer.CreateRenderPassState();
+    state->SetCamera(static_cast<HdCamera const*>(
+        world.index->GetSprim(HdPrimTypeTokens->camera, SdfPath("/Camera"))));
+    CHECK(state->GetCamera());
     state->SetViewport(GfVec4d(0, 0, 1, 1));
     state->SetLightingEnabled(true);
     state->SetAovBindings({binding});
@@ -978,6 +1393,85 @@ void TestUsdLiveEdits(bool sceneIndex)
     CHECK(world.Prototype()->GetSurfaceMaterialBinding(0).materialId == SdfPath("/Blue"));
     render(GfVec3f(0.1f, 0.1f, 0.8f));
 
+    // A graph edit must refresh selected-binding observers and reset samples
+    // through the production render pass, without mesh-side forced dirties.
+    CHECK(world.stage->GetPrimAtPath(SdfPath("/Blue/Surface"))
+        .GetAttribute(TfToken("inputs:emissiveColor")).Set(GfVec3f(0.3f, 0.6f, 0.1f)));
+    world.Sync();
+    render(GfVec3f(0.3f, 0.6f, 0.1f));
+    CHECK(world.stage->GetPrimAtPath(SdfPath("/Blue/Surface"))
+        .GetAttribute(TfToken("inputs:emissiveColor")).Set(GfVec3f(0.1f, 0.1f, 0.8f)));
+    world.Sync();
+    render(GfVec3f(0.1f, 0.1f, 0.8f));
+
+    if (scheme != PxOsdOpenSubdivTokens->none) {
+        const auto setDisplacement = [&](char const* material, float value) {
+            SdfPath const materialPath(material);
+            SdfPath const shaderPath = materialPath.AppendChild(TfToken("Displacement"));
+            if (UsdPrim const shader = world.stage->GetPrimAtPath(shaderPath)) {
+                CHECK(shader.GetAttribute(TfToken("inputs:displacement")).Set(value));
+                return;
+            }
+            UsdPrim shader = world.stage->DefinePrim(shaderPath, TfToken("Shader"));
+            CHECK(shader.CreateAttribute(TfToken("info:id"), SdfValueTypeNames->Token)
+                .Set(TfToken("ND_displacement_float")));
+            CHECK(shader.CreateAttribute(TfToken("inputs:displacement"), SdfValueTypeNames->Float).Set(value));
+            shader.CreateAttribute(TfToken("outputs:out"), SdfValueTypeNames->Token);
+            UsdPrim const owner = world.stage->GetPrimAtPath(materialPath);
+            CHECK(owner.CreateAttribute(TfToken("outputs:mtlx:surface"), SdfValueTypeNames->Token)
+                .SetConnections({materialPath.AppendChild(TfToken("Surface"))
+                    .AppendProperty(TfToken("outputs:surface"))}));
+            for (TfToken const& output : {TfToken("outputs:displacement"), TfToken("outputs:mtlx:displacement")}) {
+                CHECK(owner.CreateAttribute(output, SdfValueTypeNames->Token)
+                    .SetConnections({shaderPath.AppendProperty(TfToken("outputs:out"))}));
+            }
+        };
+        const auto trace = [&]() {
+            RTCRayHit hit{};
+            hit.ray.org_z = 3;
+            hit.ray.dir_z = -1;
+            hit.ray.tfar = 10;
+            hit.ray.mask = 0xffffffffu;
+            hit.hit.geomID = RTC_INVALID_GEOMETRY_ID;
+            rtcIntersect1(world.root, &hit);
+            CHECK(hit.hit.geomID != RTC_INVALID_GEOMETRY_ID);
+            return hit.ray.tfar;
+        };
+        setDisplacement("/Base", 0.125f);
+        setDisplacement("/Blue", 1.0f);
+        world.Sync();
+        render(GfVec3f(0.1f, 0.1f, 0.8f));
+        CHECK(std::abs(trace() - 4.875f) < 1e-5f);
+        HdEmbreeMesh const* const mesh = static_cast<HdEmbreeMesh const*>(world.index->GetRprim(SdfPath("/Mesh")));
+        uint64_t const commits = mesh->GetPrototypeCommitCount();
+        uint64_t const baseRevision = world.Prototype()->GetGeometryMaterialBinding().material->revision;
+        unsigned const graphRprimVersion = world.index->GetChangeTracker().GetRprimIndexVersion();
+        setDisplacement("/Blue", -0.5f);
+        HdDirtyBits const subsetGraphBits = world.Sync();
+        CHECK(world.index->GetChangeTracker().GetRprimIndexVersion() == graphRprimVersion);
+        CHECK(mesh == world.index->GetRprim(SdfPath("/Mesh")));
+        uint64_t const commitsAfterSync = mesh->GetPrototypeCommitCount();
+        render(GfVec3f(0.1f, 0.1f, 0.8f));
+        std::printf("%s %s subset displacement: dirty=%u commits=%llu/%llu/%llu baseRevision=%llu/%llu\n",
+            sceneIndex ? "Scene Index" : "Legacy", scheme.GetText(), subsetGraphBits,
+            static_cast<unsigned long long>(commits), static_cast<unsigned long long>(commitsAfterSync),
+            static_cast<unsigned long long>(mesh->GetPrototypeCommitCount()),
+            static_cast<unsigned long long>(baseRevision),
+            static_cast<unsigned long long>(world.Prototype()->GetGeometryMaterialBinding().material->revision));
+        CHECK(mesh->GetPrototypeCommitCount() == commits);
+        CHECK(std::abs(trace() - 4.875f) < 1e-5f);
+        setDisplacement("/Base", -0.25f);
+        world.Sync();
+        render(GfVec3f(0.1f, 0.1f, 0.8f));
+        CHECK(world.index->GetChangeTracker().GetRprimIndexVersion() == graphRprimVersion);
+        std::printf("%s %s default displacement commits: %llu -> %llu, distance=%g\n",
+            sceneIndex ? "Scene Index" : "Legacy", scheme.GetText(),
+            static_cast<unsigned long long>(commits),
+            static_cast<unsigned long long>(mesh->GetPrototypeCommitCount()), trace());
+        CHECK(mesh->GetPrototypeCommitCount() == commits + 1);
+        CHECK(std::abs(trace() - 5.25f) < 1e-5f);
+    }
+
     // Recovery follows the order actually delivered by each USD path, without
     // assuming that USD child order or material-path sorting defines priority.
     UsdPrim const overlap = world.stage->GetPrimAtPath(SdfPath("/Mesh/B"));
@@ -1014,13 +1508,25 @@ int main()
         TestAssignments();
         TestCoarseFaceIdentity();
         TestSubsetSyncAndFallback();
-        TestSubsetTerminalPolicy();
-        TestSelectedGeompropsAndVolume();
-        TestSurfaceMediumPrecedence();
-        TestTransportAcrossSubsets();
         TestHolesKeepAuthoredFaceIds();
-        TestUsdLiveEdits(false);
-        TestUsdLiveEdits(true);
+        for (TfToken const& scheme : {PxOsdOpenSubdivTokens->none,
+                PxOsdOpenSubdivTokens->catmullClark, PxOsdOpenSubdivTokens->bilinear}) {
+            std::printf("Subset surface/transport tests: %s\n", scheme.GetText());
+            TestSubsetTerminalPolicy(scheme);
+            TestSelectedGeompropsAndVolume(scheme);
+            TestSurfaceMediumPrecedence(scheme);
+            TestTransportAcrossSubsets(scheme);
+            if (scheme != PxOsdOpenSubdivTokens->none) {
+                TestRefinedFaceIdentity(scheme);
+                TestRefinedConnectedSurface(scheme);
+                TestRefinedDisplacementOwnership(scheme);
+                TestRefinedPrimvarSeams(scheme);
+                TestRefinedOrientation(scheme);
+                TestRefinedInstancing(scheme);
+            }
+            TestUsdLiveEdits(false, scheme);
+            TestUsdLiveEdits(true, scheme);
+        }
     } catch (std::exception const& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

@@ -43,7 +43,9 @@ public:
     ///
     /// The MaterialData address remains stable. Mesh and curve contexts observe
     /// it and refresh handle-indexed geomprop bindings after the published
-    /// material version is seen. dirtyBits is clean on every return.
+    /// material version is seen. Each dirty compile receives a process-unique
+    /// revision so meshes can track their geometry material across Sprim
+    /// recreation. dirtyBits is clean on every return.
     void Sync(HdSceneDelegate *sceneDelegate,
               HdRenderParam   *renderParam,
               HdDirtyBits     *dirtyBits) override;

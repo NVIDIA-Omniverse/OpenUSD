@@ -7,6 +7,8 @@
 #ifndef PXR_IMAGING_PLUGIN_HD_EMBREE_MESH_HIT_H
 #define PXR_IMAGING_PLUGIN_HD_EMBREE_MESH_HIT_H
 
+#include "context.h"
+
 #include "pxr/imaging/hd/meshUtil.h"
 #include "pxr/pxr.h"
 
@@ -17,29 +19,35 @@ PXR_NAMESPACE_OPEN_SCOPE
 namespace ty {
 
 /// Decode a triangle's coarse-face parameter, or a native subdivision face.
-/// Empty parameters mean native face numbering. Validate both array access
-/// and the authored domain; leave outFaceId untouched on invalid input.
+/// Geometry kind selects the numbering contract, even with stale/empty
+/// parameters. Reject curves and invalid array/domain access without changing
+/// outFaceId. Native subdivision retains holes in the authored face domain.
 /// Material selection, uniform sampling and elementId share this decoder.
 inline bool DecodeMeshFaceId(
-    VtIntArray const& primitiveParams, size_t faceCount,
+    GeometryKind kind, VtIntArray const& primitiveParams, size_t faceCount,
     unsigned int primitiveId, int* outFaceId)
 {
     if (!outFaceId) {
         return false;
     }
     int faceId = 0;
-    if (!primitiveParams.empty()) {
+    switch (kind) {
+    case GeometryKind::triangleMesh:
         if (primitiveId >= primitiveParams.size() ||
             primitiveParams[primitiveId] < 0) {
             return false;
         }
         faceId = HdMeshUtil::DecodeFaceIndexFromCoarseFaceParam(
             primitiveParams[primitiveId]);
-    } else {
+        break;
+    case GeometryKind::subdivisionMesh:
         if (primitiveId > static_cast<unsigned int>(std::numeric_limits<int>::max())) {
             return false;
         }
         faceId = static_cast<int>(primitiveId);
+        break;
+    default:
+        return false;
     }
     if (faceId < 0 || static_cast<size_t>(faceId) >= faceCount) {
         return false;

@@ -20,6 +20,8 @@
 PXR_NAMESPACE_OPEN_SCOPE
 namespace ty {
 
+enum class GeometryKind;
+
 /// \class RtcBufferAllocator
 ///
 /// Utility class to track which embree user vertex buffers are currently
@@ -97,33 +99,25 @@ private:
 /// This class implements the PrimvarSampler interface for primvars
 /// with "uniform" interpolation mode. This means that the buffer has one
 /// item per authored face. For unrefined meshes, HdEmbree will convert
-/// mesh polygons to triangles, so this class optionally takes an array
-/// called "primitiveParams" which maps from the face index embree reports
-/// to the original authored face in the scene data. If primitiveParams is not
-/// provided, this translation step is skipped.
+/// mesh polygons to triangles. Geometry kind explicitly selects triangle
+/// primitive parameters or native subdivision's authored face numbering.
 class UniformSampler : public PrimvarSampler {
 public:
     /// Constructor.
     /// \param name The name of the primvar.
     /// \param value The buffer data for the primvar.
+    /// \param kind The actual prototype geometry kind.
+    /// \param faceCount The authored topology domain (not the value count).
     /// \param primitiveParams A mapping from geometry face index to authored
     ///                        face index.
     UniformSampler(TfToken const& name,
-                           VtValue const& value,
-                           VtIntArray const& primitiveParams)
+                   VtValue const& value, GeometryKind kind, size_t faceCount,
+                   VtIntArray const& primitiveParams)
         : _buffer(name, value)
         , _sampler(_buffer)
-        , _faceCount(_buffer.GetNumElements())
+        , _kind(kind)
+        , _faceCount(faceCount)
         , _primitiveParams(primitiveParams) {}
-
-    /// Constructor.
-    /// \param name The name of the primvar.
-    /// \param value The buffer data for the primvar.
-    UniformSampler(TfToken const& name,
-                           VtValue const& value)
-        : _buffer(name, value)
-        , _sampler(_buffer)
-        , _faceCount(_buffer.GetNumElements()) {}
 
     /// Sample the primvar at an (element, u, v) location. For uniform
     /// primvars, optionally look up the authored face index in
@@ -142,6 +136,7 @@ public:
 private:
     HdVtBufferSource const _buffer;
     BufferSampler const _sampler;
+    GeometryKind const _kind;
     size_t const _faceCount;
     VtIntArray const _primitiveParams;
 };

@@ -69,7 +69,7 @@ ty::UniformSampler::Sample(unsigned int element, float u, float v,
 {
     int faceId = 0;
     return DecodeMeshFaceId(
-        _primitiveParams, _faceCount, element, &faceId) &&
+        _kind, _primitiveParams, _faceCount, element, &faceId) &&
         _sampler.Sample(faceId, value, dataType);
 }
 

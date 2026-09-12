@@ -503,6 +503,7 @@ ty::Renderer::_TryDecodeHitIdentity(
     case ty::GeometryKind::triangleMesh:
     case ty::GeometryKind::subdivisionMesh:
         if (!ty::DecodeMeshFaceId(
+                prototypeContext->geometryKind,
                 prototypeContext->primitiveParams,
                 prototypeContext->faceVertexCounts.size(), rayHit.hit.primID,
                 &identity.elementId)) {

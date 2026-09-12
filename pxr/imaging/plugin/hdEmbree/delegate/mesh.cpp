@@ -690,6 +690,7 @@ HdEmbreeMesh::UpdateSubdivisionLevels(
     rtcUpdateGeometryBuffer(_geometry, RTC_BUFFER_TYPE_LEVEL, 0);
     rtcCommitGeometry(_geometry);
     rtcCommitScene(_rtcMeshScene);
+    ++_prototypeCommitCount;
     _CommitPrototypeInstances();
     return true;
 }
@@ -710,14 +711,20 @@ HdEmbreeMesh::_RefreshDisplacementState()
 {
     ty::PrototypeContext* const prototypeContext =
         _prototypeContext.get();
+    ty::MaterialData const* const material =
+        prototypeContext->GetGeometryMaterialBinding().material;
+    const uint64_t revision = material ? material->revision : 0;
+    const bool materialChanged = revision != _geometryMaterialRevision;
+    _geometryMaterialRevision = revision;
     const bool displaced =
         _refined &&
         prototypeContext->displacementEnabled &&
-        prototypeContext->GetGeometryMaterialBinding().material &&
-        prototypeContext->GetGeometryMaterialBinding().material->displacementGraph;
+        material && material->displacementGraph;
     if (prototypeContext->displaced == displaced) {
         _WarnIfInstancedDisplacementIsLimited(prototypeContext);
-        return false;
+        // Surface-only subset changes never invalidate the mesh's displaced
+        // prototype. Shared mesh/subset materials still update exactly once.
+        return displaced && materialChanged;
     }
 
     prototypeContext->displaced = displaced;
@@ -1335,6 +1342,18 @@ HdEmbreeMesh::_UpdatePrimvarSources(HdSceneDelegate* sceneDelegate,
             if (HdChangeTracker::IsPrimvarDirty(dirtyBits, id, pv.name) &&
                 pv.name != HdTokens->points) {
                 const auto previous = _primvarSourceMap.find(pv.name);
+                VtIntArray indices;
+                VtValue data = pv.indexed
+                    ? GetIndexedPrimvar(sceneDelegate, pv.name, &indices)
+                    : GetPrimvar(sceneDelegate, pv.name);
+                if (previous != _primvarSourceMap.end() &&
+                    previous->second.data == data &&
+                    previous->second.interpolation == interp &&
+                    previous->second.indices == indices) {
+                    // Preserve arrays borrowed by Embree and their samplers
+                    // when an upstream material edit dirties unchanged data.
+                    continue;
+                }
                 const bool leavesFaceVarying =
                     previous != _primvarSourceMap.end() &&
                     previous->second.interpolation ==
@@ -1345,12 +1364,10 @@ HdEmbreeMesh::_UpdatePrimvarSources(HdSceneDelegate* sceneDelegate,
                     *requiresRefinedGeometryRebuild = true;
                 }
                 PrimvarSource& source = _primvarSourceMap[pv.name];
-                VtIntArray indices;
-                source.data = pv.indexed
-                    ? GetIndexedPrimvar(sceneDelegate, pv.name, &indices)
-                    : GetPrimvar(sceneDelegate, pv.name);
+                source.data = std::move(data);
                 source.interpolation = interp;
                 source.indices = std::move(indices);
+                source.changed = true;
                 if (interp == HdInterpolationFaceVarying &&
                     source.topologyId < 2) {
                     source.topologyId = _nextFvarTopologyId++;
@@ -1363,7 +1380,8 @@ HdEmbreeMesh::_UpdatePrimvarSources(HdSceneDelegate* sceneDelegate,
 TfTokenVector
 HdEmbreeMesh::_UpdateComputedPrimvarSources(HdSceneDelegate* sceneDelegate,
                                             HdDirtyBits dirtyBits,
-                                            bool* requiresRefinedGeometryRebuild)
+                                            bool* requiresRefinedGeometryRebuild,
+                                            bool* outPointsChanged)
 {
     HD_TRACE_FUNCTION();
     
@@ -1402,13 +1420,24 @@ HdEmbreeMesh::_UpdateComputedPrimvarSources(HdSceneDelegate* sceneDelegate,
         
         compPrimvarNames.emplace_back(compPrimvar.name);
         if (compPrimvar.name == HdTokens->points) {
-            _points = it->second.Get<VtVec3fArray>();
+            VtVec3fArray const& points = it->second.Get<VtVec3fArray>();
+            if (_points == points) {
+                continue;
+            }
+            _points = points;
+            *outPointsChanged = true;
             _normalsValid = false;
             _surfaceDerivativesValid = false;
             _tangentFrameValid = false;
         } else {
             const auto previous =
                 _primvarSourceMap.find(compPrimvar.name);
+            if (previous != _primvarSourceMap.end() &&
+                previous->second.data == it->second &&
+                previous->second.interpolation == compPrimvar.interpolation &&
+                previous->second.indices.empty()) {
+                continue;
+            }
             const bool leavesFaceVarying =
                 previous != _primvarSourceMap.end() &&
                 previous->second.interpolation ==
@@ -1423,6 +1452,7 @@ HdEmbreeMesh::_UpdateComputedPrimvarSources(HdSceneDelegate* sceneDelegate,
             source.data = it->second;
             source.interpolation = compPrimvar.interpolation;
             source.indices.clear();
+            source.changed = true;
             if (source.interpolation == HdInterpolationFaceVarying &&
                 source.topologyId < 2) {
                 source.topologyId = _nextFvarTopologyId++;
@@ -1721,12 +1751,9 @@ HdEmbreeMesh::_CreatePrimvarSampler(TfToken const& name, VtValue const& data,
             sampler = std::make_unique<ty::ConstantSampler>(name, data);
             break;
         case HdInterpolationUniform:
-            if (refined) {
-                sampler = std::make_unique<ty::UniformSampler>(name, data);
-            } else {
-                sampler = std::make_unique<ty::UniformSampler>(
-                    name, data, _trianglePrimitiveParams);
-            }
+            sampler = std::make_unique<ty::UniformSampler>(
+                name, data, ctx->geometryKind,
+                _topology.GetFaceVertexCounts().size(), ctx->primitiveParams);
             break;
         case HdInterpolationVertex:
             if (refined) {
@@ -1881,10 +1908,14 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     ////////////////////////////////////////////////////////////////////////
     // 1. Pull scene data.
     bool requiresRefinedGeometryRebuild = false;
+    bool pointsChanged = false;
+    for (auto& source : _primvarSourceMap) {
+        source.second.changed = false;
+    }
     TfTokenVector computedPrimvars =
         _UpdateComputedPrimvarSources(
             sceneDelegate, *dirtyBits,
-            &requiresRefinedGeometryRebuild);
+            &requiresRefinedGeometryRebuild, &pointsChanged);
 
     bool pointsIsComputed =
         std::find(computedPrimvars.begin(), computedPrimvars.end(),
@@ -1892,10 +1923,14 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     if (!pointsIsComputed &&
         HdChangeTracker::IsPrimvarDirty(*dirtyBits, id, HdTokens->points)) {
         VtValue value = sceneDelegate->Get(id, HdTokens->points);
-        _points = value.Get<VtVec3fArray>();
-        _normalsValid = false;
-        _surfaceDerivativesValid = false;
-        _tangentFrameValid = false;
+        VtVec3fArray const& points = value.Get<VtVec3fArray>();
+        if (_points != points) {
+            _points = points;
+            pointsChanged = true;
+            _normalsValid = false;
+            _surfaceDerivativesValid = false;
+            _tangentFrameValid = false;
+        }
     }
 
     bool geometryTopologyChanged = false;
@@ -1954,8 +1989,12 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         _UpdatePrimvarSources(
             sceneDelegate, *dirtyBits,
             &requiresRefinedGeometryRebuild);
-        if (HdChangeTracker::IsPrimvarDirty(*dirtyBits, id, HdTokens->normals) ||
-            HdChangeTracker::IsPrimvarDirty(*dirtyBits, id, _tokensSt)) {
+    }
+    bool primvarsChanged = false;
+    for (auto const& source : _primvarSourceMap) {
+        primvarsChanged |= source.second.changed;
+        if (source.second.changed &&
+            (source.first == HdTokens->normals || source.first == _tokensSt)) {
             _surfaceDerivativesValid = false;
             _tangentFrameValid = false;
         }
@@ -2168,8 +2207,7 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     if (doRefine && !subdivAttributeTopologiesDirty) {
         TF_FOR_ALL(it, _primvarSourceMap) {
             if (it->second.interpolation == HdInterpolationFaceVarying &&
-                HdChangeTracker::IsPrimvarDirty(
-                    *dirtyBits, id, it->first)) {
+                it->second.changed) {
                 subdivAttributeTopologiesDirty = true;
                 break;
             }
@@ -2223,8 +2261,7 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
 
     // Populate primvars if they've changed or we recreated the mesh.
     TF_FOR_ALL(it, _primvarSourceMap) {
-        if (newMesh ||
-            HdChangeTracker::IsPrimvarDirty(*dirtyBits, id, it->first)) {
+        if (newMesh || it->second.changed) {
             // For subdivision meshes, skip face-varying authored normals.
             // The limit surface normal from Embree (via geometric normal or
             // rtcInterpolate1) is smooth and correct; authored face-varying
@@ -2297,11 +2334,11 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         SetMaterialId(sceneDelegate->GetMaterialId(id));
     }
     if (topologyDirty || materialIdDirty || newMesh) {
-        // Native subdivision face assignment belongs to the refined follow-up.
-        // Preserve its existing geometry binding until that path is validated.
+        // Both geometry kinds share authored-face assignment. Subsets never
+        // alter native subdivision topology, attribute buffers or edge levels.
         _subsetAssignment = HdEmbreeAssignGeomSubsets(
             _topology.GetFaceVertexCounts().size(), GetMaterialId(),
-            _refined ? HdGeomSubsets() : _topology.GetGeomSubsets());
+            _topology.GetGeomSubsets());
         std::vector<ty::ResolvedMaterialBinding> bindings(
             _subsetAssignment.materialPaths.size());
         for (size_t i = 0; i < bindings.size(); ++i) {
@@ -2316,9 +2353,7 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     const bool displacementStateChanged = _RefreshDisplacementState();
 
     // Populate points in the RTC mesh.
-    const bool pointsDirty = newMesh ||
-        HdChangeTracker::IsPrimvarDirty(
-            *dirtyBits, id, HdTokens->points);
+    const bool pointsDirty = newMesh || pointsChanged;
     if (pointsDirty) {
         // Embree accesses RTC_FORMAT_FLOAT3 vertices using 16-byte loads, so
         // the last item also needs one readable padding float. An Embree-owned
@@ -2395,11 +2430,14 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
     if (!geometryTopologyChanged) {
         geometryDirtyBits &= ~HdChangeTracker::DirtyTopology;
     }
-    if (!prototypeContext->displaced) {
-        geometryDirtyBits &= ~HdChangeTracker::DirtyMaterialId;
-    }
+    // The geometry binding's revision/state above owns displacement edits.
+    // DirtyMaterialId also covers subset reassignment on a retained rprim.
+    geometryDirtyBits &= ~HdChangeTracker::DirtyMaterialId;
+    geometryDirtyBits &= ~(HdChangeTracker::DirtyPoints |
+        HdChangeTracker::DirtyNormals | HdChangeTracker::DirtyPrimvar |
+        HdChangeTracker::DirtyWidths);
     const bool prototypeDirty = newMesh ||
-        displacementStateChanged ||
+        displacementStateChanged || pointsChanged || primvarsChanged ||
         ((geometryDirtyBits & ~instanceOnlyBits) != HdChangeTracker::Clean) ||
         (HdChangeTracker::IsTransformDirty(*dirtyBits, id) &&
          prototypeContext->displaced);
@@ -2409,6 +2447,7 @@ HdEmbreeMesh::_PopulateRtMesh(HdSceneDelegate* sceneDelegate,
         prototypeContext->displacementExceptionReported.store(false);
         rtcCommitGeometry(_geometry);
         rtcCommitScene(_rtcMeshScene);
+        ++_prototypeCommitCount;
     }
 
     ////////////////////////////////////////////////////////////////////////

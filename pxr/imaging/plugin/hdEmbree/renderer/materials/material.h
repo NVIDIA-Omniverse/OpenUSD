@@ -29,6 +29,10 @@ using MaterialBindingIndex = uint32_t;
 /// unique_ptrs; replacement and destruction require stopped render workers.
 struct MaterialData
 {
+    /// Process-unique stopped-sync revision, including failed/empty compiles.
+    /// Meshes track only their geometry binding to invalidate displacement;
+    /// a replacement Sprim must not reuse its predecessor's revision.
+    uint64_t revision = 0;
     ::mxcpp::EvalGraph const* surfaceGraph = nullptr;
     ::mxcpp::EvalGraph const* volumeGraph = nullptr;
     ::mxcpp::EvalGraph const* displacementGraph = nullptr;

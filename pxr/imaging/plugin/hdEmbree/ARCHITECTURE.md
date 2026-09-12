@@ -485,9 +485,13 @@ a prototype-object-space offset so direction and magnitude remain correct
 under non-uniform scale and reflection. Graph failures and non-finite results
 leave the generated vertex unchanged.
 
-Material displacement edits and frame/time changes use a dedicated version
-path so displaced prototypes are recommitted even when their level buffers are
-unchanged. Instance-only edits do not force displacement reevaluation when the
+Every material compile, including failed/empty input, receives a process-unique
+revision that survives neither graph replacement nor Sprim recreation. Each mesh
+compares only its default geometry binding's revision, so subset-only and unrelated
+material edits cannot force displacement recommits. A path shared by the mesh and
+a subset still supplies displacement through the geometry binding alone. Frame/time changes force
+displaced prototypes to recommit even when their level buffers are unchanged.
+Instance-only edits do not force displacement reevaluation when the
 adaptive levels remain unchanged. A shared point-instancer prototype is
 displaced at prototype-scene commit time, so its callback can see the rprim
 transform and prototype primvars but not point-instancer transforms or
@@ -577,7 +581,7 @@ face tables nor renderer state retain pointers into the binding vector.
 `GetGeometryMaterialBinding()` supplies the binding for independent volume
 and displacement.
 Empty face tables explicitly select the default in constant time. Curves
-and native subdivision currently use only that default. Coarse mesh Sync
+use only that default. Triangle and native subdivision mesh Sync
 passes ordered `HdGeomSubsets` to `HdEmbreeAssignGeomSubsets()`, a pure helper
 that returns material paths, face/subset indices and aggregated diagnostics.
 Slot zero is the geometry binding; subset paths deduplicate within subsequent
@@ -589,9 +593,12 @@ cannot replace it. Empty indices/IDs do not claim faces. The mesh retains
 authored subset IDs for stopped-sync diagnostics; workers never resolve paths
 or emit subset warnings.
 
-`DecodeMeshFaceId()` validates both primitive-parameter access and authored face
-bounds. Coarse geometry supplies `trianglePrimitiveParams`; native subdivision
-uses direct face numbering. Uniform sampling and surface interaction identity
+`DecodeMeshFaceId()` explicitly branches on `GeometryKind` and validates both
+primitive-parameter access and authored face bounds. Coarse geometry requires
+`trianglePrimitiveParams`; native subdivision uses direct face numbering, including
+holes in that domain. Empty triangle parameters cannot imply subdivision numbering.
+Native n-gon sub-patches retain their encoded U/V for interpolation, while the hit
+primitive ID selects the original face. Uniform sampling and surface interaction identity
 share the decoder, and the interaction feeds surface selection, `faceId` and
 `elementId`. Geometry samplers still receive the raw Embree primitive ID.
 
@@ -600,7 +607,13 @@ subset material IDs live inside topology. Geometry-change detection compares
 the PxOsd topology and visibility arrays separately from subsets. Assignment
 edits on a retained rprim preserve the prototype context address, geometry
 handles, shared topology buffers, normal/derivative/tangent caches, and existing
-samplers. Upstream USD legacy binding relationship edits can instead remove
+samplers. Legacy material graph edits may also dirty all mesh primvars. Sync pulls
+only notified values, compares points and each primvar's value/interpolation/indices,
+and retains unchanged storage and samplers. Effective changes still replace the
+appropriate attribute topologies and refresh every binding's observers before
+committing. Mesh prototype commit counts expose geometry/scene commit pairs for
+diagnostics without counting instance or root-scene commits.
+Upstream USD legacy binding relationship edits can instead remove
 and repopulate the rprim; those follow normal finalization and population. The
 completed binding snapshot is resolved after any actual sampler changes and before
 rendering resumes. Subset terminal status warnings are aggregated on the mesh

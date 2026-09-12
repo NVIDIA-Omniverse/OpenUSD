@@ -12,7 +12,13 @@
 #include "pxr/base/tf/diagnostic.h"
 #include "pxr/imaging/hd/sceneDelegate.h"
 
+#include <atomic>
+
 PXR_NAMESPACE_OPEN_SCOPE
+
+// Material Sync can run concurrently. This identifies graph snapshots across
+// Sprim lifetimes without retaining pointers to destroyed materials.
+static std::atomic<uint64_t> _nextMaterialRevision{0};
 
 HdEmbreeMaterial::HdEmbreeMaterial(SdfPath const& id)
     : HdMaterial(id)
@@ -50,6 +56,8 @@ HdEmbreeMaterial::Sync(HdSceneDelegate *sceneDelegate,
 
     SdfPath const& id = GetId();
 
+    _renderMaterial.revision =
+        _nextMaterialRevision.fetch_add(1, std::memory_order_relaxed) + 1;
     _surfaceGraph.reset();
     _volumeGraph.reset();
     _displacementGraph.reset();

@@ -1125,8 +1125,10 @@ HdEmbreeRenderPass::_Execute(HdRenderPassStateSharedPtr const& renderPassState,
     // enabled.
     _subdivisionSceneUpdatePending |=
         sceneChanged || materialChanged || frameTimeChanged;
-    _subdivisionDisplacementUpdatePending |=
-        materialChanged || frameTimeChanged;
+    // Each mesh detects revisions of its own geometry material. A global
+    // material change may belong only to a subset or another prototype.
+    // Time remains global because graphs can sample animated inputs.
+    _subdivisionDisplacementUpdatePending |= frameTimeChanged;
     if (hasAttachedCamera && _hasSubdivisionCamera &&
         (passActivated ||
          _subdivisionSceneUpdatePending ||

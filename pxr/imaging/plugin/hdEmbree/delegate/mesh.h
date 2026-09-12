@@ -21,6 +21,7 @@
 #include "pxr/imaging/hd/vertexAdjacency.h"
 #include "pxr/pxr.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -127,13 +128,19 @@ public:
     }
 
     /// Keep subdivision edges near the Hydra screen-space complexity target.
-    /// A recommit also refreshes displacement after material changes because
-    /// Embree evaluates its displacement callback only while tessellating.
+    /// Detect revisions of the geometry material, independently of subset
+    /// bindings. forceDisplacementRebuild also refreshes animated inputs when
+    /// the caller changes frame/time. Rendering must be stopped. Returns true
+    /// after committing changed prototype geometry and its instances.
     bool UpdateSubdivisionLevels(
         GfMatrix4d const& viewMatrix,
         GfMatrix4d const& projectionMatrix,
         GfRect2i const& dataWindow,
         bool forceDisplacementRebuild = false);
+
+    /// Diagnostic count of prototype geometry/scene commit pairs. Read only
+    /// during stopped scene edits; instance and root-scene commits are excluded.
+    uint64_t GetPrototypeCommitCount() const { return _prototypeCommitCount; }
 
     /// Re-resolve material geomprop handles against this prototype.
     ///
@@ -186,6 +193,8 @@ protected:
     virtual HdDirtyBits _PropagateDirtyBits(HdDirtyBits bits) const override;
 
 private:
+    uint64_t _geometryMaterialRevision = 0;
+    uint64_t _prototypeCommitCount = 0;
     HdRenderIndex* _renderIndex = nullptr; // RenderIndex outlives its Rprims.
     std::string _volumeDiagnostic;
     HdEmbreeGeomSubsetAssignment _subsetAssignment;
@@ -225,9 +234,9 @@ private:
     // scene. Recommit every instance after changing that prototype scene.
     void _CommitPrototypeInstances();
 
-    // Synchronize the cached effective displacement state and Embree callback
-    // pointer. Requires a live prototype geometry and context. Returns true
-    // when a geometry recommit is required.
+    // Synchronize effective displacement, the geometry material revision and
+    // the Embree callback. Requires a live prototype geometry and context.
+    // Returns true when the caller must recommit changed geometry.
     bool _RefreshDisplacementState();
 
     // Resolve the bound material's shared handle space against this
@@ -271,10 +280,13 @@ private:
                                bool* requiresRefinedGeometryRebuild);
 
     // Populate _primvarSourceMap with primvars that are computed.
-    // Return the names of the primvars that were successfully updated.
+    // Return successfully evaluated primvar names, including unchanged values.
+    // outPointsChanged must be non-null and initially false; changed computed
+    // points set it true. Failed computations retain the existing sources.
     TfTokenVector _UpdateComputedPrimvarSources(HdSceneDelegate* sceneDelegate,
                                                 HdDirtyBits dirtyBits,
-                                                bool* requiresRefinedGeometryRebuild);
+                                                bool* requiresRefinedGeometryRebuild,
+                                                bool* outPointsChanged);
 
     // Compute cached per-triangle surface derivatives for coarse triangle
     // meshes. The cached values remain in object space and are looked up
@@ -383,8 +395,11 @@ private:
     // primvar sampler map in the prototype context, which is used for shading.
     struct PrimvarSource {
         VtValue data;
-        HdInterpolation interpolation;
+        HdInterpolation interpolation = HdInterpolationConstant;
         VtIntArray indices;
+        // True only for an effective value/layout change in this Sync. Hydra
+        // may dirty every primvar when only a subset material was edited.
+        bool changed = false;
         // Embree binds an attribute to one topology for its entire lifetime.
         // A stable ID lets newly discovered primvars coexist with samplers
         // already used by parallel displacement callbacks.
