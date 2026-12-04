@@ -10,6 +10,7 @@
 #include "pxr/base/arch/error.h"
 
 #include <cstdlib>
+#include <cwchar>
 #include <iostream>
 #include <string.h>
 
@@ -44,6 +45,18 @@ int main()
     long_fmt[8191] = '\0';
 
     ARCH_AXIOM(ArchStringPrintf("%s", long_fmt).size() == 8191);
+
+    // Exercise empty output and both sides of the stack buffer boundary.
+    ARCH_AXIOM(ArchStringPrintf("%s", "").empty());
+    ARCH_AXIOM(ArchStringPrintf("%.*s", 4095, long_fmt).size() == 4095);
+    ARCH_AXIOM(ArchStringPrintf("%.*s", 4096, long_fmt).size() == 4096);
+
+#if defined(ARCH_OS_LINUX)
+    // In the initial C locale, glibc rejects this wide character. The prefix
+    // must not escape as a successful result when formatting fails.
+    ARCH_AXIOM(ArchStringPrintf(
+        "prefix%lc", static_cast<std::wint_t>(0x100)).empty());
+#endif
 
     return 0;
 }
