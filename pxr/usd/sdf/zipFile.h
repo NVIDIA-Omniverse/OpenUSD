@@ -50,6 +50,9 @@ public:
 
     /// Opens the zip archive \p asset.
     /// Returns invalid object on error.
+    ///
+    /// If \p asset does not provide a buffer via ArAsset::GetBuffer, the
+    /// archive is read on demand via ArAsset::Read instead.
     SDF_API
     static SdfZipFile Open(const std::shared_ptr<ArAsset>& asset);
 
@@ -162,6 +165,10 @@ public:
         /// zip archive. The contents of the current file span the range
         /// [GetFile(), GetFile() + GetFileInfo().size). 
         ///
+        /// If the zip archive has no buffer (see SdfZipFile::HasBuffer), the
+        /// first call reads the current file into memory, where it is kept
+        /// for the lifetime of the SdfZipFile.
+        ///
         /// Note that this points to the raw data stored in the zip archive;
         /// no decompression or other transformation is applied.
         SDF_API
@@ -193,6 +200,14 @@ public:
 
     /// Returns end iterator for this zip archive.
     Iterator cend() const { return end(); }
+
+    /// Returns true if this zip archive is read from a buffer provided by
+    /// its asset, false if it is read on demand via ArAsset::Read. In the
+    /// latter case, clients that need only part of a file can read it from
+    /// the asset at GetFileInfo().dataOffset instead of calling
+    /// Iterator::GetFile.
+    SDF_API
+    bool HasBuffer() const;
 
     /// Returns iterator to the file with the given \p path in this zip
     /// archive, or end() if no such file exists.
