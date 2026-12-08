@@ -467,6 +467,37 @@ pxr_build_test(testSdfZipFile_CPP
         testenv/testSdfZipFile.cpp
 )
 
+# This test relies on a plugin built specifically for this test.
+# The build system currently doesn't support this for static library
+# builds, so we only enable this test on shared library builds.
+if (BUILD_SHARED_LIBS)
+    pxr_build_test_plugin(TestSdfNoBufferResolver
+        INSTALL_PREFIX SdfPlugins
+        LIBRARIES
+            ar
+            tf
+        CPPFILES
+            testenv/TestSdfNoBufferResolver.cpp
+    )
+
+    pxr_build_test(testSdfUsdzResolverNoBuffer
+        LIBRARIES
+            ar
+            arch
+            plug
+            tf
+            sdf
+        CPPFILES
+            testenv/testSdfUsdzResolverNoBuffer.cpp
+    )
+
+    pxr_register_test(testSdfUsdzResolverNoBuffer
+        COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testSdfUsdzResolverNoBuffer"
+        TESTENV testenv/testSdfUsdzResolver
+        EXPECTED_RETURN_CODE 0
+    )
+endif()
+
 pxr_build_test(testSdfUsdcInvalidPrimChildren
     LIBRARIES
         ar

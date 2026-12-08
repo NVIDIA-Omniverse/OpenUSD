@@ -303,8 +303,10 @@ _ReadZip64ExtraField(_LocalFileHeader& h)
 
 // Read _LocalFileHeader from input stream. Returns an invalid _LocalFileHeader
 // if an error occurs or the input stream is too small.
+// If \p withData is false, \p src holds only the header and dataStart is
+// left null.
 _LocalFileHeader
-_ReadLocalFileHeader(_InputStream& src)
+_ReadLocalFileHeader(_InputStream& src, bool withData = true)
 {
     // If the source does not have enough bytes to accommodate the
     // fixed-sized portion of the header, bail out so we don't try to
@@ -356,6 +358,10 @@ _ReadLocalFileHeader(_InputStream& src)
                 "in local file header for '%s'",
                 std::string(h.filenameStart, h.f.filenameLength).c_str());
         return _LocalFileHeader();
+    }
+
+    if (!withData) {
+        return h;
     }
 
     if (src.RemainingSize() < h.compressedSize64) {
@@ -735,6 +741,17 @@ _PrepareExtraFieldPadding(
 
 // ------------------------------------------------------------
 
+namespace
+{
+// The zip archive's bytes, as a buffer or as an asset to read from.
+struct _ArchiveSource
+{
+    const char* buffer;
+    size_t size;
+    ArAsset* asset;
+};
+} // end anonymous namespace
+
 class SdfZipFile::_Impl
 {
     std::shared_ptr<const char> storage;
@@ -756,17 +773,55 @@ class SdfZipFile::_Impl
         _cachedPathIt.reset(new Iterator(*_cachedBeginIt));
     }
 
+    // File data read by GetFileData when there is no buffer, keyed by offset.
+    mutable std::mutex _filesMutex;
+    mutable std::unordered_map<size_t, std::shared_ptr<char>> _files;
+
 public:
     // This is the same as storage.get(), but saved separately to simplify
     // code so they don't have to call storage.get() all the time.
     const char* buffer;
     size_t size;
+    // Set instead of buffer when the archive is read via ArAsset::Read.
+    std::shared_ptr<ArAsset> asset;
 
     _Impl(std::shared_ptr<const char>&& buffer_, size_t size_)
         : storage(std::move(buffer_))
         , buffer(storage.get())
         , size(size_)
     { }
+
+    _Impl(const std::shared_ptr<ArAsset>& asset_, size_t size_)
+        : buffer(nullptr)
+        , size(size_)
+        , asset(asset_)
+    { }
+
+    // Returns the file data at [dataOffset, dataOffset + dataSize), reading
+    // it from the asset on first use if there is no buffer.
+    const char*
+    GetFileData(size_t dataOffset, size_t dataSize) const
+    {
+        if (buffer) {
+            return buffer + dataOffset;
+        }
+        std::lock_guard<std::mutex> lock(_filesMutex);
+        std::shared_ptr<char>& data = _files[dataOffset];
+        if (!data) {
+            std::shared_ptr<char> bytes(
+                new char[dataSize ? dataSize : 1],
+                std::default_delete<char[]>());
+            if (dataSize &&
+                asset->Read(bytes.get(), dataSize, dataOffset) != dataSize) {
+                TF_RUNTIME_ERROR("Failed to read %zu bytes at offset %zu "
+                                 "from zip archive", dataSize, dataOffset);
+                _files.erase(dataOffset);
+                return nullptr;
+            }
+            data = std::move(bytes);
+        }
+        return data.get();
+    }
 
     Iterator
     CachedBegin()
@@ -853,12 +908,19 @@ SdfZipFile::Open(const std::shared_ptr<ArAsset>& asset)
 
     std::shared_ptr<const char> buffer = asset->GetBuffer();
     if (!buffer) {
-        TF_RUNTIME_ERROR("Could not retrieve buffer from asset");
-        return SdfZipFile();
+        // Read the archive on demand via ArAsset::Read.
+        return SdfZipFile(std::shared_ptr<_Impl>(
+            new _Impl(asset, asset->GetSize())));
     }
 
     return SdfZipFile(std::shared_ptr<_Impl>(
         new _Impl(std::move(buffer), asset->GetSize())));
+}
+
+bool
+SdfZipFile::HasBuffer() const
+{
+    return _impl && _impl->buffer;
 }
 
 SdfZipFile::SdfZipFile(std::shared_ptr<_Impl>&& impl)
@@ -917,20 +979,90 @@ public:
     size_t offset = 0;
     _LocalFileHeader fileHeader;
     size_t nextHeaderOffset = 0;
+    size_t dataOffset = 0;
+    // Owns the bytes fileHeader points into when there is no buffer.
+    std::shared_ptr<std::vector<char>> headerBytes;
 };
+
+namespace
+{
+
+// Reads the local file header at \p offset. Returns false if there is no
+// valid header there.
+bool
+_ReadHeaderAt(const _ArchiveSource& impl, size_t offset,
+              _LocalFileHeader* h, size_t* dataOffset,
+              size_t* nextHeaderOffset,
+              std::shared_ptr<std::vector<char>>* headerBytes)
+{
+    if (impl.buffer) {
+        _InputStream src(impl.buffer, impl.size, offset);
+        *h = _ReadLocalFileHeader(src);
+        if (!h->IsValid()) {
+            return false;
+        }
+        *dataOffset = h->dataStart - impl.buffer;
+        *nextHeaderOffset = src.Tell();
+        return true;
+    }
+
+    // Read the fixed-size portion for the filename and extra field lengths,
+    // then the whole header.
+    const size_t fixedSize = _LocalFileHeader::FixedSize;
+    if (offset > impl.size || impl.size - offset < fixedSize) {
+        return false;
+    }
+    char fixed[_LocalFileHeader::FixedSize];
+    if (impl.asset->Read(fixed, fixedSize, offset) != fixedSize) {
+        return false;
+    }
+    uint16_t filenameLength = 0, extraFieldLength = 0;
+    memcpy(&filenameLength, fixed + fixedSize - 4, sizeof(filenameLength));
+    memcpy(&extraFieldLength, fixed + fixedSize - 2, sizeof(extraFieldLength));
+
+    const size_t headerSize = fixedSize + filenameLength + extraFieldLength;
+    if (impl.size - offset < headerSize) {
+        return false;
+    }
+    auto bytes = std::make_shared<std::vector<char>>(headerSize);
+    if (impl.asset->Read(bytes->data(), headerSize, offset) != headerSize) {
+        return false;
+    }
+
+    _InputStream src(bytes->data(), bytes->size());
+    *h = _ReadLocalFileHeader(src, /* withData = */ false);
+    if (!h->IsValid()) {
+        return false;
+    }
+    const size_t data = offset + headerSize;
+    if (impl.size - data < h->compressedSize64) {
+        return false;
+    }
+    *dataOffset = data;
+    *nextHeaderOffset = data + h->compressedSize64;
+    *headerBytes = std::move(bytes);
+    return true;
+}
+
+} // end anonymous namespace
 
 SdfZipFile::Iterator::Iterator() = default;
 
 SdfZipFile::Iterator::Iterator(const _Impl* impl, size_t offset)
 {
-    _InputStream src(impl->buffer, impl->size, offset);
-    _LocalFileHeader fileHeader = _ReadLocalFileHeader(src);
-    if (fileHeader.IsValid()) {
+    _LocalFileHeader fileHeader;
+    size_t dataOffset = 0, nextHeaderOffset = 0;
+    std::shared_ptr<std::vector<char>> headerBytes;
+    if (_ReadHeaderAt({impl->buffer, impl->size, impl->asset.get()}, offset,
+                      &fileHeader, &dataOffset, &nextHeaderOffset,
+                      &headerBytes)) {
         _data.reset(new _IteratorData);
         _data->impl = impl;
         _data->offset = offset;
         _data->fileHeader = fileHeader;
-        _data->nextHeaderOffset = src.Tell();
+        _data->nextHeaderOffset = nextHeaderOffset;
+        _data->dataOffset = dataOffset;
+        _data->headerBytes = std::move(headerBytes);
     }
 }
 
@@ -976,13 +1108,18 @@ SdfZipFile::Iterator::operator++()
     // See if we can read a header at the next header offset.
     // If not, we've hit the end.
     if (_data) {
-        _InputStream src(
-            _data->impl->buffer, _data->impl->size, _data->nextHeaderOffset);
-        _LocalFileHeader nextHeader = _ReadLocalFileHeader(src);
-        if (nextHeader.IsValid()) {
+        const _Impl* impl = _data->impl;
+        _LocalFileHeader nextHeader;
+        size_t dataOffset = 0, nextHeaderOffset = 0;
+        std::shared_ptr<std::vector<char>> headerBytes;
+        if (_ReadHeaderAt({impl->buffer, impl->size, impl->asset.get()},
+                          _data->nextHeaderOffset, &nextHeader, &dataOffset,
+                          &nextHeaderOffset, &headerBytes)) {
             _data->offset = _data->nextHeaderOffset;
             _data->fileHeader = nextHeader;
-            _data->nextHeaderOffset = src.Tell();
+            _data->nextHeaderOffset = nextHeaderOffset;
+            _data->dataOffset = dataOffset;
+            _data->headerBytes = std::move(headerBytes);
         }
         else {
             *this = Iterator();
@@ -1020,7 +1157,14 @@ SdfZipFile::Iterator::operator!=(const Iterator& rhs) const
 const char*
 SdfZipFile::Iterator::GetFile() const
 {
-    return _data ? _data->fileHeader.dataStart : nullptr;
+    if (!_data) {
+        return nullptr;
+    }
+    if (_data->fileHeader.dataStart) {
+        return _data->fileHeader.dataStart;
+    }
+    return _data->impl->GetFileData(
+        _data->dataOffset, _data->fileHeader.compressedSize64);
 }
 
 SdfZipFile::FileInfo 
@@ -1029,7 +1173,7 @@ SdfZipFile::Iterator::GetFileInfo() const
     FileInfo f;
     if (_data) {
         const _LocalFileHeader& h = _data->fileHeader;
-        f.dataOffset = h.dataStart - _data->impl->buffer;
+        f.dataOffset = _data->dataOffset;
         f.size = h.compressedSize64;
         f.uncompressedSize = h.uncompressedSize64;
         f.crc = h.f.crc32;

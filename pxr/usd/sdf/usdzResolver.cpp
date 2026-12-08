@@ -132,6 +132,8 @@ class _Asset
 private:
     std::shared_ptr<ArAsset> _sourceAsset;
     SdfZipFile _zipFile;
+    SdfZipFile::Iterator _fileInZipFile;
+    // Null if the zip file has no buffer; see SdfZipFile::HasBuffer.
     const char* _dataInZipFile;
     size_t _offsetInZipFile;
     size_t _sizeInZipFile;
@@ -139,11 +141,13 @@ private:
 public:
     explicit _Asset(std::shared_ptr<ArAsset>&& sourceAsset,
                     SdfZipFile&& zipFile,
+                    SdfZipFile::Iterator&& fileInZipFile,
                     const char* dataInZipFile,
                     size_t offsetInZipFile,
                     size_t sizeInZipFile)
         : _sourceAsset(std::move(sourceAsset))
         , _zipFile(std::move(zipFile))
+        , _fileInZipFile(std::move(fileInZipFile))
         , _dataInZipFile(dataInZipFile)
         , _offsetInZipFile(offsetInZipFile)
         , _sizeInZipFile(sizeInZipFile)
@@ -166,16 +170,25 @@ public:
             SdfZipFile zipFile;
         };
 
+        const char* data = _dataInZipFile ?
+            _dataInZipFile : _fileInZipFile.GetFile();
+        if (!data) {
+            return nullptr;
+        }
+
         _Deleter d;
         d.zipFile = _zipFile;
 
-        return std::shared_ptr<const char>(_dataInZipFile, d);
+        return std::shared_ptr<const char>(data, d);
     }
 
     size_t Read(void* buffer, size_t count, size_t offset) const override
     {
         if (ARCH_UNLIKELY(offset + count > _sizeInZipFile)) {
             return 0;
+        }
+        if (!_dataInZipFile) {
+            return _sourceAsset->Read(buffer, count, _offsetInZipFile + offset);
         }
         memcpy(buffer, _dataInZipFile + offset, count);
         return count;
@@ -228,10 +241,13 @@ Sdf_UsdzResolver::OpenAsset(
         return nullptr;
     }
 
+    // Without a buffer, Read is forwarded to the package asset and the file
+    // is only read into memory if GetBuffer is called.
+    const char* data = zipFile.HasBuffer() ? iter.GetFile() : nullptr;
     return std::shared_ptr<ArAsset>(
         new _Asset(
-            std::move(asset), std::move(zipFile),
-            iter.GetFile(), info.dataOffset, info.size));
+            std::move(asset), std::move(zipFile), std::move(iter),
+            data, info.dataOffset, info.size));
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE
