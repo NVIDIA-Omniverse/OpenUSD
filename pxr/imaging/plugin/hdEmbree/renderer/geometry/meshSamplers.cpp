@@ -6,6 +6,8 @@
 //
 #include "meshSamplers.h"
 
+#include "meshHit.h"
+
 #include "pxr/imaging/hd/meshUtil.h"
 #include "pxr/imaging/hd/vtBufferSource.h"
 
@@ -65,16 +67,10 @@ bool
 ty::UniformSampler::Sample(unsigned int element, float u, float v,
     void* value, HdTupleType dataType) const
 {
-    if (_primitiveParams.empty()) {
-        return _sampler.Sample(element, value, dataType);
-    }
-    if (element >= _primitiveParams.size()) {
-        return false;
-    }
-    return _sampler.Sample(
-        HdMeshUtil::DecodeFaceIndexFromCoarseFaceParam(
-            _primitiveParams[element]),
-        value, dataType);
+    int faceId = 0;
+    return DecodeMeshFaceId(
+        _kind, _primitiveParams, _faceCount, element, &faceId) &&
+        _sampler.Sample(faceId, value, dataType);
 }
 
 // ty::TriangleVertexSampler

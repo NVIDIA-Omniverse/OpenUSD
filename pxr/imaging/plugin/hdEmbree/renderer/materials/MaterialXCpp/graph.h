@@ -23,6 +23,10 @@ enum class CompileStatus {
 
 struct CompileResult;
 
+/// Surface compilation either preserves the legacy combined terminal or
+/// excludes the independent volume while retaining surface-internal VDFs.
+enum class SurfaceCompileMode { Combined, SurfaceOnly };
+
 struct EvalOptions
 {
     bool useAdobeOpenPBR = false;
@@ -79,11 +83,14 @@ public:
     /// Compile against the material-owned geomprop handle space.
     ///
     /// The resulting graph is valid only while evaluated against resolved
-    /// bindings indexed by \p geomPropNames.
+    /// bindings indexed by \p geomPropNames. SurfaceOnly skips independent
+    /// volume synthesis and reports the original surface terminal status;
+    /// surface-shader internal VDF/SSS nodes remain reachable and unchanged.
     static CompileResult Compile(
         const MaterialGraph& network,
         const std::string& terminalName,
-        const std::vector<std::string>& geomPropNames);
+        const std::vector<std::string>& geomPropNames,
+        SurfaceCompileMode surfaceMode = SurfaceCompileMode::Combined);
 
     /// Evaluate this valid graph for one shading point.
     ///

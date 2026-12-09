@@ -21,6 +21,7 @@ PXR_NAMESPACE_OPEN_SCOPE
 class HdEmbreeRenderParam;
 
 namespace ty {
+struct MaterialData;
 struct InstanceContext;
 struct PrototypeContext;
 } // namespace ty
@@ -67,6 +68,10 @@ public:
     /// Rebuild material geomprop observer tables after a material recompiles.
     /// Rendering must already be stopped by the caller.
     void RefreshMaterialBindings();
+
+    /// Clear all borrowed material/geomprop observers before Sprim destruction.
+    /// The caller must stop rendering first.
+    void InvalidateMaterialBinding(ty::MaterialData const* material);
 
     // Narrow inspection API used by focused internal lifecycle tests. These
     // accessors do not transfer ownership and are valid only while rendering

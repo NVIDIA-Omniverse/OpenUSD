@@ -91,6 +91,7 @@ pxr_plugin(hdEmbree
     PRIVATE_CLASSES
         delegate/adaptiveSubdivision
         delegate/basisCurves
+        delegate/geomSubset
         delegate/instancer
         delegate/light
         renderer/lights/lightSampler
@@ -165,6 +166,8 @@ pxr_plugin(hdEmbree
         renderer/renderSettings.h
         renderer/rendererMath.h
         renderer/geometry/context.h
+        renderer/geometry/meshHit.h
+        renderer/geometry/surfaceMaterial.h
         renderer/geometry/displacementEvaluation.h
         renderer/geometry/normalTransforms.h
         renderer/geometry/primvarSampling.h
@@ -405,6 +408,7 @@ pxr_register_test(testHdEmbreeSampling
 pxr_build_test(testHdEmbreeMaterialNormals
     LIBRARIES
         gf
+        sdf
         vt
         ${EMBREE_LIBRARY}
     CPPFILES
@@ -436,6 +440,33 @@ endif()
 
 pxr_register_test(testHdEmbreeWireframe
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHdEmbreeWireframe"
+    EXPECTED_RETURN_CODE 0
+)
+
+pxr_build_test(testHdEmbreeMesh
+    LIBRARIES
+        gf
+        hd
+        hdsi
+        hdEmbree
+        sdf
+        tf
+        usd
+        usdImaging
+        vt
+    CPPFILES
+        testenv/testHdEmbreeMesh.cpp
+)
+
+if (TARGET testHdEmbreeMesh)
+    _pxr_init_rpath(_hdEmbreeMeshTestRpath "tests")
+    _pxr_add_rpath(_hdEmbreeMeshTestRpath "${CMAKE_INSTALL_PREFIX}/lib")
+    _pxr_add_rpath(_hdEmbreeMeshTestRpath "${CMAKE_INSTALL_PREFIX}/plugin/usd")
+    _pxr_install_rpath(_hdEmbreeMeshTestRpath testHdEmbreeMesh)
+endif()
+
+pxr_register_test(testHdEmbreeMesh
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHdEmbreeMesh"
     EXPECTED_RETURN_CODE 0
 )
 

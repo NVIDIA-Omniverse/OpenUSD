@@ -7,10 +7,12 @@
 // Hit interpretation and shading-context construction.
 
 #include <renderer/geometry/curveSamplers.h>
+#include <renderer/geometry/meshHit.h>
 #include <renderer/geometry/meshSamplers.h>
 #include <renderer/geometry/normalTransforms.h>
 #include <renderer/geometry/primvarSampling.h>
 #include <renderer/geometry/surfaceDerivatives.h>
+#include <renderer/geometry/surfaceMaterial.h>
 #include <renderer/geometry/triangleMesh.h>
 #include <renderer/geometry/wireframe.h>
 #include <renderer/integrator/shadingNormal.h>
@@ -500,20 +502,12 @@ ty::Renderer::_TryDecodeHitIdentity(
     }
     case ty::GeometryKind::triangleMesh:
     case ty::GeometryKind::subdivisionMesh:
-        if (prototypeContext->primitiveParams.empty()) {
-            if (rayHit.hit.primID > static_cast<unsigned int>(
-                    std::numeric_limits<int32_t>::max())) {
-                return false;
-            }
-            identity.elementId = static_cast<int32_t>(rayHit.hit.primID);
-        } else {
-            if (rayHit.hit.primID >=
-                prototypeContext->primitiveParams.size()) {
-                return false;
-            }
-            identity.elementId =
-                HdMeshUtil::DecodeFaceIndexFromCoarseFaceParam(
-                    prototypeContext->primitiveParams[rayHit.hit.primID]);
+        if (!ty::DecodeMeshFaceId(
+                prototypeContext->geometryKind,
+                prototypeContext->primitiveParams,
+                prototypeContext->faceVertexCounts.size(), rayHit.hit.primID,
+                &identity.elementId)) {
+            return false;
         }
         break;
     }
@@ -920,16 +914,14 @@ ty::Renderer::_TryEvalSurfaceClosureAtHit(
         *normalGeomWldExtOutput = interaction.normalGeomWldExt;
     }
 
-    mxcpp::EvalGraph* surfaceGraph = prototypeContext->material
-        ? prototypeContext->material->surfaceGraph
-        : nullptr;
-    if (!surfaceGraph || !outClosure) {
+    if (!outClosure) {
         return false;
     }
 
     ty::RayDifferential defaultRayDiff;
     const _ShadingContextOptions options(
-        false, surfaceGraph->RequiresObjectSpacePosition());
+        false, ty::SurfaceMaterialRequiresObjectSpacePosition(
+            *prototypeContext, interaction.identity.elementId));
     mxcpp::ShadingContext ctx = _BuildShadingContext(
         rayHit,
         defaultRayDiff,
@@ -939,19 +931,11 @@ ty::Renderer::_TryEvalSurfaceClosureAtHit(
         nullptr,
         nullptr,
         options);
-    ty::PrimvarLookup cbData{
-        &prototypeContext->geomPropSamplers,
-        rayHit.hit.primID,
-        rayHit.hit.u,
-        rayHit.hit.v};
-    ctx.geomPropLookup = &ty::SamplePrimvar;
-    ctx.geomPropUserData = &cbData;
-    ctx.uniformProps = &prototypeContext->geomPropUniformValues;
     mxcpp::EvalOptions evalOptions;
     evalOptions.useAdobeOpenPBR = _settings.useAdobeOpenPBR;
     evalOptions.visibilityOnly = true;
-    *outClosure = surfaceGraph->Evaluate(ctx, evalOptions);
-    return true;
+    return ty::EvaluateSurfaceMaterial(
+        *prototypeContext, rayHit.hit, ctx, evalOptions, outClosure);
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

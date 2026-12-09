@@ -493,7 +493,8 @@ CompileResult
 EvalGraph::Compile(
     const MaterialGraph& network,
     const std::string& terminalName,
-    const std::vector<std::string>& geomPropNames)
+    const std::vector<std::string>& geomPropNames,
+    SurfaceCompileMode surfaceMode)
 {
     enum class _VisitState {
         Unvisited,
@@ -507,7 +508,7 @@ EvalGraph::Compile(
         ? _kSurface : terminalName;
     MaterialGraph normalized = network;
     _InjectImplicitDefaultConnections(&normalized);
-    if (terminal == _kSurface) {
+    if (terminal == _kSurface && surfaceMode == SurfaceCompileMode::Combined) {
         _InjectSurfaceVolumeMaterialTerminal(&normalized);
     }
 

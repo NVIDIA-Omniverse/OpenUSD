@@ -386,6 +386,13 @@ malformed surface/displacement graph emits one warning identifying the
 material, terminal, and first failing node; unauthored optional terminals
 remain silent. Volume-only materials create a transparent participating-medium
 boundary, including where all evaluated medium coefficients are zero.
+For non-thin-walled surfaces, a valid independent volume overrides the
+surface shader's internal medium, including an explicitly authored vacuum.
+Removing that volume restores the surface's own medium. On meshes, a malformed
+independent volume warns with the mesh/material paths and preserves a valid
+surface and its current internal medium; repairing it restores volume
+priority. Curves retain the existing combined surface/volume failure fallback.
+
 Mixing surface-shader closures preserves that boundary identity only when
 every input with nonzero weight is itself a volume boundary.
 Displacement-only materials use display-color fallback shading on the displaced
@@ -396,6 +403,40 @@ an error. Rejected surface graphs retain the display-color fallback, while
 rejected displacement graphs leave the surface undisplaced.
 Unexpected displacement backend failures produce a runtime error and leave the
 affected generated vertex undisplaced.
+
+## GeomSubset surface materials
+
+Triangle and native subdivision meshes support face material assignments from USD
+`materialBind` GeomSubsets, through both legacy USD imaging and native scene
+indices. This includes subdivision control cages at low complexity and
+Catmull-Clark/bilinear surfaces at higher complexity.
+Every triangle or subdivision region from a quad or n-gon uses its authored face's
+material, uniform primvars and `elementId`. Mesh and instance IDs keep their
+existing meaning. Subsets share the mesh geometry and do not introduce seams.
+Refinement preserves discrete material boundaries without interpolating neighboring
+materials. Subsets leave the limit surface, creases, holes and adaptive levels
+unchanged, and share the prototype when instanced.
+
+Unassigned faces use the mesh material, or the existing display-color fallback
+when no material is bound. Empty subsets and empty material IDs do not claim
+faces. Invalid indices are ignored; repeated face assignments keep the first
+nonempty material ID in the order delivered by Hydra and issue a mesh warning.
+A selected material that is missing, has no surface terminal, or fails surface
+compilation retains its assignment and uses display-color fallback. It does
+not transfer the face to the mesh material or a later overlapping subset.
+
+Selected surfaces use their own geomprops, textures, normal maps, opacity,
+emission, and existing surface transport. Independent volume and displacement
+remain owned by the mesh material, even when all faces belong to subsets.
+Subset independent volume/displacement terminals are ignored with a warning;
+surface-internal VDF and SSS remain available. Material and indices edits take
+effect on the first render after synchronization and reset accumulated samples.
+Editing a subset-only material preserves a retained mesh's displacement geometry.
+When a subset shares the mesh material, edits to that material still update the
+mesh displacement once across all faces.
+
+Edge/point subsets and BasisCurves subsets are not supported. Hydra's explicit
+unlit display mode continues to show `displayColor` without evaluating materials.
 
 ## Hydra wireframe display
 
