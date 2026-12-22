@@ -45,7 +45,7 @@ set_property(TARGET usd_m PROPERTY INTERFACE_LINK_LIBRARIES tf)
         get_property(exact GLOBAL PROPERTY pythonRequestExact)
         get_property(version GLOBAL PROPERTY pythonRequestVersion)
         if(TARGET Python3::Python OR NOT TARGET Python3::SABIModule
-                OR exact OR NOT version STREQUAL "3.10")
+                OR exact OR NOT version STREQUAL "3.11")
             message(FATAL_ERROR "Core discovery selected the wrong Python contract")
         endif()
     endif()

@@ -30,6 +30,7 @@ def main():
     for name in ("prefix", "source-dir", "build-dir", "cmake", "generator", "config"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--alternate-python")
+    parser.add_argument("--unsupported-python", help="Interpreter below the supported native minimum")
     parser.add_argument("--core-component", default="tf")
     parser.add_argument("--binding-component", default="tfBoostPython")
     args = parser.parse_args()
@@ -38,6 +39,7 @@ def main():
     build.mkdir(parents=True, exist_ok=True)
     original = python_info(sys.executable)
     alternate = python_info(args.alternate_python) if args.alternate_python else None
+    unsupported = python_info(args.unsupported_python) if args.unsupported_python else None
 
     # Audit only Python metadata; other dependency export behavior is unchanged.
     exported = [prefix / "pxrConfig.cmake", *sorted((prefix / "cmake").glob("pxrTargets*.cmake"))]
@@ -50,7 +52,7 @@ def main():
             if location.replace("\\", "/").lower() in text:
                 raise RuntimeError(f"Build-time Python path in {path}: {location}")
 
-    def configure(name, component, info, *, prefind=False, succeeds=True):
+    def configure(name, component, info, *, prefind=False, succeeds=True, expected_error=None):
         root = Path(info["root"])
         case = build / name
         command = [args.cmake, "-S", args.source_dir, "-B", case, "-G", args.generator,
@@ -69,11 +71,13 @@ def main():
         if (result.returncode == 0) != succeeds:
             raise RuntimeError(f"Unexpected {name} result:\n{result.stdout}")
         if not succeeds:
-            if component == "unavailable":
+            if expected_error:
+                expected = expected_error
+            elif component == "unavailable":
                 expected = "Unsupported pxr component 'unavailable'"
             else:
                 expected = f'exact version "3.{original["minor"]}"'
-            if expected not in result.stdout or "Syntax error" in result.stdout:
+            if expected not in ' '.join(result.stdout.split()) or "Syntax error" in result.stdout:
                 raise RuntimeError(f"{name} failed for an unexpected reason:\n{result.stdout}")
             return
         if component == args.core_component:
@@ -156,8 +160,8 @@ def main():
     configure("unknown", "unavailable", original, succeeds=False)
     configure("optional", "optional", original)
     if alternate:
-        if alternate["minor"] <= original["minor"]:
-            raise RuntimeError("Alternate Python must be newer than the package's original Python")
+        if alternate["minor"] == original["minor"]:
+            raise RuntimeError("Alternate Python must differ from the package's original Python minor")
         configure("core-alternate", args.core_component, alternate)
         probe_runtime(alternate, probe, 'alternate')
         configure("bindings-alternate", args.binding_component, alternate, succeeds=False)
@@ -166,6 +170,11 @@ def main():
         configure("mixed-alternate", args.core_component + ';' + args.binding_component,
                   alternate, succeeds=False)
         configure("default-alternate", "default", alternate, succeeds=False)
+    if unsupported:
+        configure("core-unsupported", args.core_component, unsupported,
+                  succeeds=False, expected_error='required is at least "3.11"')
+        configure("core-prefound-unsupported", args.core_component, unsupported,
+                  prefind=True, succeeds=False, expected_error='required is at least "3.11"')
     if any(hashlib.sha256(path.read_bytes()).hexdigest() != digest
            for path, digest in before.items()):
         raise RuntimeError('Core or native probe changed during Python version reuse checks')

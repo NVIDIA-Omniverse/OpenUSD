@@ -9,7 +9,7 @@ add_library(usdConversionNative SHARED native.cpp)
 target_link_libraries(usdConversionNative PRIVATE ${core})
 target_compile_features(usdConversionNative PRIVATE cxx_std_17)
 target_compile_definitions(usdConversionNative PRIVATE CHECK_RUNTIME_CONTRACTS
-    Py_LIMITED_API=0x030A0000 Py_NO_LINK_LIB)
+    Py_LIMITED_API=0x030B0000 Py_NO_LINK_LIB)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/header.cpp" "
 #include \"pxr/usd/usd/pyConversionRuntime.h\"
 #if defined(EXPECT_FULL_API) && defined(Py_LIMITED_API)
@@ -22,12 +22,12 @@ foreach(mode Full Limited)
     target_compile_features(runtimeHeader${mode} PRIVATE cxx_std_17)
 endforeach()
 target_compile_definitions(runtimeHeaderFull PRIVATE EXPECT_FULL_API)
-target_compile_definitions(runtimeHeaderLimited PRIVATE Py_LIMITED_API=0x030A0000)
+target_compile_definitions(runtimeHeaderLimited PRIVATE Py_LIMITED_API=0x030B0000)
 add_library(runtimeSourceLimited OBJECT ../../pyConversionRuntime.cpp)
 target_link_libraries(runtimeSourceLimited PRIVATE ${core})
 target_compile_features(runtimeSourceLimited PRIVATE cxx_std_17)
 target_compile_definitions(runtimeSourceLimited PRIVATE USD_EXPORTS
-    Py_LIMITED_API=0x030A0000 Py_NO_LINK_LIB MFB_PACKAGE_NAME=usd MFB_ALT_PACKAGE_NAME=usd MFB_PACKAGE_MODULE=Usd)
+    Py_LIMITED_API=0x030B0000 Py_NO_LINK_LIB MFB_PACKAGE_NAME=usd MFB_ALT_PACKAGE_NAME=usd MFB_PACKAGE_MODULE=Usd)
 foreach(target usdConversionNative runtimeHeaderFull runtimeHeaderLimited runtimeSourceLimited)
     if(MSVC)
         target_compile_options(${target} PRIVATE /showIncludes /bigobj)

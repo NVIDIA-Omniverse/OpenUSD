@@ -27,7 +27,7 @@ def main():
     check_no_bundled_python(args.install_manifest)
     ownership = dict(line.split("\t", 1) for line in
                      Path(args.ownership).read_text().splitlines())
-    if "Py_LIMITED_API=0x030A0000" not in ownership["definitions"]:
+    if "Py_LIMITED_API=0x030B0000" not in ownership["definitions"]:
         raise RuntimeError("Core Usd is not compiled against the Limited API floor")
     if "Py_LIMITED_API" in ownership["interface_definitions"]:
         raise RuntimeError("Limited API restriction leaks into the binding interface")

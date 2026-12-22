@@ -110,7 +110,7 @@ if(PXR_ENABLE_PYTHON_SUPPORT)
         CPPFILES testenv/testTracePythonEvents.cpp)
     if(TARGET testTracePythonEvents)
         target_compile_definitions(testTracePythonEvents PRIVATE
-            Py_LIMITED_API=0x030A0000)
+            Py_LIMITED_API=0x030B0000)
         pxr_register_test(testTracePythonEvents
             COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testTracePythonEvents")
     endif()

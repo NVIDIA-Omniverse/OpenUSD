@@ -42,7 +42,7 @@ endforeach()
 set(nativeTargets holderNative holderContracts registryHeaderLimited registrySourceLimited
     sdfSpecRegister sdfSpecConsume)
 foreach(target IN LISTS nativeTargets)
-    target_compile_definitions(${target} PRIVATE Py_LIMITED_API=0x030A0000 Py_NO_LINK_LIB)
+    target_compile_definitions(${target} PRIVATE Py_LIMITED_API=0x030B0000 Py_NO_LINK_LIB)
 endforeach()
 foreach(target IN LISTS nativeTargets ITEMS registryHeaderFull)
     if(MSVC)

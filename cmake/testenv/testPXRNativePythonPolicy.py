@@ -46,7 +46,7 @@ for name, target in targets.items():
         native += 1
         if 'PXR_BOOST_PYTHON_SOURCE' in target['definitions']:
             raise RuntimeError('Native code exports binding runtime symbols: ' + name)
-        has_flag = 'Py_LIMITED_API=0x030A0000' in target['definitions'].split(';')
+        has_flag = 'Py_LIMITED_API=0x030B0000' in target['definitions'].split(';')
         if has_flag != bool(args.python_enabled):
             raise RuntimeError('Incorrect native Limited API policy: ' + name)
         if args.python_enabled and args.windows and 'Py_NO_LINK_LIB' not in target['definitions'].split(';'):

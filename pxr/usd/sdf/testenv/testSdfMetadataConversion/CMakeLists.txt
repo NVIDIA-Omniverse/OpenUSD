@@ -9,7 +9,7 @@ add_library(sdfMetadataNative SHARED native.cpp)
 target_link_libraries(sdfMetadataNative PRIVATE ${core})
 target_compile_features(sdfMetadataNative PRIVATE cxx_std_17)
 target_compile_definitions(sdfMetadataNative PRIVATE
-    Py_LIMITED_API=0x030A0000 Py_NO_LINK_LIB NOMINMAX WIN32_LEAN_AND_MEAN)
+    Py_LIMITED_API=0x030B0000 Py_NO_LINK_LIB NOMINMAX WIN32_LEAN_AND_MEAN)
 if(MSVC)
     target_compile_options(sdfMetadataNative PRIVATE /showIncludes)
 endif()
@@ -18,7 +18,7 @@ if(CHECK_METADATA_SOURCE)
     target_link_libraries(sdfMetadataSourceLimited PRIVATE ${core})
     target_compile_features(sdfMetadataSourceLimited PRIVATE cxx_std_17)
     target_compile_definitions(sdfMetadataSourceLimited PRIVATE
-        SDF_EXPORTS Py_LIMITED_API=0x030A0000 Py_NO_LINK_LIB NOMINMAX WIN32_LEAN_AND_MEAN
+        SDF_EXPORTS Py_LIMITED_API=0x030B0000 Py_NO_LINK_LIB NOMINMAX WIN32_LEAN_AND_MEAN
         MFB_PACKAGE_NAME=sdf MFB_ALT_PACKAGE_NAME=sdf MFB_PACKAGE_MODULE=Sdf)
     if(MSVC)
         target_compile_options(sdfMetadataSourceLimited PRIVATE /showIncludes)

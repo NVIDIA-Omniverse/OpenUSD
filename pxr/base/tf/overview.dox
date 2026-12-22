@@ -145,7 +145,7 @@ find_package(pxr CONFIG REQUIRED COMPONENTS tf)
 target_link_libraries(myApplication PRIVATE tf)
 \endcode
 On Windows this discovers the consumer's Python stable ABI development files
-(Python 3.10 or newer), without selecting a version-specific Python target.
+(Python 3.11 or newer), without selecting a version-specific Python target.
 Python development paths from the OpenUSD build are not exported. Other
 platforms retain their existing version-specific Python linkage.
 

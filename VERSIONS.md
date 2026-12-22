@@ -7,7 +7,16 @@ the versions of these libraries used and tested against at Pixar.
 Note that not everything here is required, see README.md for more information
 about which are required and which are optional for the various subsystems.
 
-## Tested
+## Python requirement
+
+Python-enabled builds require Python 3.11 or newer. Native C++ libraries target
+the Python 3.11 stable ABI; Python binding modules and their Boost.Python runtime
+require the Python minor version used to build them.
+
+The inherited Pixar test matrix below predates this requirement. This branch's
+Python minimum supersedes the Python versions recorded in that matrix.
+
+## Upstream tested configuration
 
 Our test machines have the following software versions installed.
 

@@ -65,7 +65,7 @@ if(@PXR_ENABLE_PYTHON_SUPPORT@ AND _pxr_libraries)
         # Core discovery supplies the consumer's headers and host-runtime
         # linkage (the stable import library on Windows). Unix applications
         # embedding Python explicitly select Development.Embed themselves.
-        find_dependency(Python3 3.10 COMPONENTS Development.SABIModule)
+        find_dependency(Python3 3.11 COMPONENTS Development.SABIModule)
     endif()
 endif()
 

@@ -22,7 +22,7 @@ def main():
     build, prefix = Path(args.build_dir), Path(args.prefix)
     check_no_bundled_python(args.install_manifest)
     ownership = dict(line.split('\t', 1) for line in Path(args.ownership).read_text().splitlines())
-    if 'Py_LIMITED_API=0x030A0000' not in ownership['definitions']:
+    if 'Py_LIMITED_API=0x030B0000' not in ownership['definitions']:
         raise RuntimeError('Core Trace does not enforce the Limited API')
     if 'Py_LIMITED_API' in ownership['interface_definitions']:
         raise RuntimeError('Trace imposes Limited API restrictions on consumers')

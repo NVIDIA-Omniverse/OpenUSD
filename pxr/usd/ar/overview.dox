@@ -248,7 +248,7 @@ For more details, see:
 
 For non-monolithic installed packages, \c find_package(pxr CONFIG REQUIRED
 COMPONENTS ar) selects the core \c ar target. On Windows, the core is compiled
-against the Python Limited API with a Python 3.10 floor and uses stable Python
+against the Python Limited API with a Python 3.11 floor and uses stable Python
 linkage through its dependencies. The Limited API restriction is private to
 the core build, so binding modules can use the full Python API. Core component
 discovery accepts a newer compatible Python minor version; the binding

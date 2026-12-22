@@ -492,7 +492,7 @@ if(PXR_ENABLE_PYTHON_SUPPORT)
             LIBRARIES tf
             CPPFILES testenv/testTfPyRuntimeContracts.cpp)
         target_compile_definitions(testTfPyRuntimeContracts PRIVATE
-            Py_LIMITED_API=0x030A0000)
+            Py_LIMITED_API=0x030B0000)
         pxr_register_test(testTfPyRuntimeContracts
             COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testTfPyRuntimeContracts")
         set_tests_properties(testTfPyRuntimeContracts PROPERTIES TIMEOUT 60)
@@ -530,7 +530,7 @@ if(PXR_ENABLE_PYTHON_SUPPORT)
     # Exercise the core runtime implementation of the inline GIL check.  The
     # full-API implementation requires an explicit versioned Python dependency.
     if(TARGET testTfPyLock)
-        target_compile_definitions(testTfPyLock PRIVATE Py_LIMITED_API=0x030A0000)
+        target_compile_definitions(testTfPyLock PRIVATE Py_LIMITED_API=0x030B0000)
     endif()
 
     pxr_build_test(testTfPyResultConversions

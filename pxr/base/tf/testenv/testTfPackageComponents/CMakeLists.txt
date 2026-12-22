@@ -40,7 +40,7 @@ if(PACKAGE_COMPONENT STREQUAL "tf" OR PACKAGE_COMPONENT STREQUAL "trace"
     # On Unix an embedding application selects its own interpreter. This
     # dependency belongs to the executable, never the imported core target.
     if(NOT WIN32)
-        find_package(Python3 3.10 REQUIRED COMPONENTS Development.Embed)
+        find_package(Python3 3.11 REQUIRED COMPONENTS Development.Embed)
     endif()
     set(componentIncludes "")
     set(componentCheck "")
@@ -101,7 +101,7 @@ int main() {
 ")
     add_executable(tfPackageConsumer "${CMAKE_CURRENT_BINARY_DIR}/consumer.cpp")
     target_compile_features(tfPackageConsumer PRIVATE cxx_std_17)
-    target_compile_definitions(tfPackageConsumer PRIVATE Py_LIMITED_API=0x030A0000
+    target_compile_definitions(tfPackageConsumer PRIVATE Py_LIMITED_API=0x030B0000
         NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(tfPackageConsumer PRIVATE ${coreLink})
     add_executable(tfPackageConsumerFullHeaders "${CMAKE_CURRENT_BINARY_DIR}/consumer.cpp")
@@ -139,7 +139,7 @@ const char *ProbePythonVersion() { return Py_GetVersion(); }
 ")
     add_library(tfPackageProbe SHARED "${CMAKE_CURRENT_BINARY_DIR}/probe.cpp")
     target_compile_features(tfPackageProbe PRIVATE cxx_std_17)
-    target_compile_definitions(tfPackageProbe PRIVATE Py_LIMITED_API=0x030A0000
+    target_compile_definitions(tfPackageProbe PRIVATE Py_LIMITED_API=0x030B0000
         NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(tfPackageProbe PRIVATE ${coreLink})
     file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/probe-$<CONFIG>.txt"

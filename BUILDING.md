@@ -129,7 +129,8 @@ Some optional USD components use Python:
 - Python language bindings for the USD C++ API
 - Unit tests using Python
 
-Please refer to [VERSIONS.md](VERSIONS.md) for supported Python versions.
+Python-enabled builds require Python 3.11 or newer. See
+[VERSIONS.md](VERSIONS.md) for Python requirements and dependency version information.
 
 Support for Python can optionally be disabled by specifying the cmake flag
 `PXR_ENABLE_PYTHON_SUPPORT=FALSE`.
@@ -684,7 +685,7 @@ find_package(pxr CONFIG REQUIRED COMPONENTS usd_m)
 target_link_libraries(myApplication PRIVATE usd_m)
 ```
 
-This selects Python 3.10+ stable runtime requirements and permits a compatible
+This selects Python 3.11+ stable runtime requirements and permits a compatible
 consumer Python minor version. On Unix, embedding applications also discover
 `Development.Embed` and privately link their selected `Python3::Python`, as
 shown below. For a static archive, use
@@ -711,7 +712,7 @@ is available only in non-monolithic packages. Both shared and static monolithic
 builds keep the version-specific Boost.Python runtime in a separate shared library.
 
 Native libraries and plugins declared with `pxr_library()`/`pxr_plugin()` compile
-with private `Py_LIMITED_API=0x030A0000` when Python support is enabled. There is
+with private `Py_LIMITED_API=0x030B0000` when Python support is enabled. There is
 no per-library opt-in. The compile guard adds no Python header or link dependency
 to Python-free targets. Conditional native `PYTHON_*` sources/headers select
 the `pythonRuntime` interface target, which supplies headers and runtime linkage
@@ -754,7 +755,7 @@ shared libraries remain reusable. For example:
 
 ```cmake
 find_package(pxr CONFIG REQUIRED COMPONENTS usd)
-find_package(Python3 3.10 REQUIRED COMPONENTS Development.Embed)
+find_package(Python3 3.11 REQUIRED COMPONENTS Development.Embed)
 target_link_libraries(myApplication PRIVATE usd Python3::Python)
 ```
 
@@ -783,6 +784,10 @@ core library in both interpreters. Binding/default package discovery still
 rejects the incompatible minor version. The CMake-only
 `testPXRUnixPythonRuntime` also checks Unix discovery and embedding decisions
 with test doubles on any host; it does not validate Unix binaries.
+The alternate interpreter may be older or newer than the build's interpreter,
+provided it meets the native minimum. Add `--unsupported-python /path/to/python`
+to check that an interpreter below that minimum is rejected, including when
+Python has already been discovered by the consumer.
 
 For a monolithic installation, add `--core-component usd_m` to the same
 driver command. `testPXRMonolithicPackageComponents` runs this package check in
@@ -1037,8 +1042,8 @@ Client code can also override the default as needed.
 
 ## Build Issues FAQ
 
-1. Windows and Python 3.8+ (non-Anaconda)
-Python 3.8 and later on Windows will no longer search PATH for DLL dependencies.
+1. Windows DLL dependency search (non-Anaconda)
+Supported Python versions on Windows do not search PATH for DLL dependencies.
 Instead, clients can call `os.add_dll_directory(p)` to set paths to search.
 By default on that platform USD will iterate over PATH and add all paths using
 `os.add_dll_directory()` when importing Python modules. Users may override

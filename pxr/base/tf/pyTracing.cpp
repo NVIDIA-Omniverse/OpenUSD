@@ -226,7 +226,7 @@ _InvokeTraceForFrame(PyObject *frameObj, int what, PyObject *arg)
     Py_XDECREF(codeFirstLine);
     Py_XDECREF(codeFileName);
     Py_XDECREF(codeName);
-    Py_XDECREF(code);
+    Py_XDECREF(codeObj);
 }
 
 static PyObject *
