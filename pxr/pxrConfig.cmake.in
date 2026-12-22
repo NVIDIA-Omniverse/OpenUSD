@@ -4,8 +4,9 @@
 # (the resolved location of each selected compiled library).
 # Static builds also define PXR_STATIC as before.
 #
-# Components tf/gf/trace/vt/ar/sdf/pcp/usd select the stable core libraries; the *BoostPython components
-# select the version-specific Boost.Python binding interfaces. No components
+# Components tf/gf/trace/vt/ar/sdf/pcp/usd select the stable core libraries;
+# usd_m selects a native monolith built by this package. The *BoostPython
+# components select the version-specific Boost.Python binding interfaces. No components
 # selects the complete package for compatibility with existing consumers.
 #
 # Downstream linkage: use tf for non-monolithic core libraries, or usd_m for a
@@ -35,6 +36,9 @@ if(pxr_FIND_COMPONENTS)
         set(pxr_${_pxr_component}_FOUND FALSE)
         if(_pxr_component IN_LIST _pxr_stable_components AND NOT @PXR_BUILD_MONOLITHIC@)
             set(pxr_${_pxr_component}_FOUND TRUE)
+        elseif(_pxr_component STREQUAL "usd_m" AND @PXR_BUILD_MONOLITHIC@
+                AND "@PXR_MONOLITHIC_IMPORT@" STREQUAL "")
+            set(pxr_${_pxr_component}_FOUND TRUE)
         elseif(_pxr_component IN_LIST _pxr_binding_components AND @PXR_ENABLE_PYTHON_SUPPORT@)
             set(pxr_${_pxr_component}_FOUND TRUE)
             set(_pxr_binding_python TRUE)
@@ -44,7 +48,7 @@ if(pxr_FIND_COMPONENTS)
         elseif(pxr_FIND_REQUIRED_${_pxr_component})
             set(pxr_FOUND FALSE)
             set(pxr_NOT_FOUND_MESSAGE
-                "Unsupported pxr component '${_pxr_component}'. Core components tf/gf/trace/vt/ar/sdf/pcp/usd require a non-monolithic build; tfBoostPython/vtBoostPython/arBoostPython/sdfBoostPython/pcpBoostPython/usdBoostPython require Python support.")
+                "Unsupported pxr component '${_pxr_component}'. Core components tf/gf/trace/vt/ar/sdf/pcp/usd require a non-monolithic build; usd_m requires a monolith built here; tfBoostPython/vtBoostPython/arBoostPython/sdfBoostPython/pcpBoostPython/usdBoostPython require Python support.")
             return()
         endif()
     endforeach()
@@ -143,6 +147,14 @@ if(WIN32 AND TARGET pythonRuntime AND DEFINED Python3_VERSION_MINOR)
 endif()
 if(NOT pxr_FIND_COMPONENTS AND TARGET usd_m)
     set(_pxr_libraries usd_m)
+    # Preserve complete-package linkage for existing Boost.Python consumers.
+    # Native monoliths no longer contain this runtime.
+    if(TARGET python)
+        get_target_property(_pxr_python_type python TYPE)
+        if(_pxr_python_type STREQUAL "SHARED_LIBRARY")
+            list(APPEND _pxr_libraries python)
+        endif()
+    endif()
 endif()
 set(PXR_LIBRARIES "")
 set(PXR_INCLUDE_DIRS "${PXR_CMAKE_DIR}/include")

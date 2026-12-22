@@ -368,13 +368,7 @@ function(boost_python_cpp_target TARGET_NAME)
         set(destination "tests")
     endif()
 
-    # If the monolithic library target exists the build will
-    # fold our library into that target, so link against that instead.
-    if (TARGET usd_m)
-        target_link_libraries(${TARGET_NAME} usd_m)
-    else()
-        target_link_libraries(${TARGET_NAME} python)
-    endif()
+    target_link_libraries(${TARGET_NAME} python)
 
     target_include_directories(${TARGET_NAME}
         PRIVATE $<TARGET_PROPERTY:python,INCLUDE_DIRECTORIES>
@@ -645,18 +639,13 @@ boost_python_cpp_test("upcast")
 boost_python_cpp_test_lib("select_holder")
 
 # select_from_python_test requires compiling in a source file from
-# the library itself. However, we need to avoid this in monolithic
-# builds. In that case, the library we built above will be an archive
-# library that includes the associated object file; if we include it
-# here, we'll run into duplicate symbol errors at link time.
-#
+# the library itself. The binding runtime is a separate library, including
+# in monolithic configurations.
 # Because we're compiling in this extra source file, we need to set
 # PXR_BOOST_PYTHON_STATIC_LIB to ensure the symbols from that file
 # aren't set to be exported, which will cause conflicts with
 # the header files that say they should be imported.
-if (NOT PXR_BUILD_MONOLITHIC)
-    set(extracppfiles "src/converter/type_id.cpp")
-endif()
+set(extracppfiles "src/converter/type_id.cpp")
 
 boost_python_cpp_test("select_from_python_test"
     CPPFILES

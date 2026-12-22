@@ -80,6 +80,18 @@ if (PXR_BUILD_TESTS)
                 --cmake "${CMAKE_COMMAND}" --generator "${CMAKE_GENERATOR}"
                 --config "$<CONFIG>")
     endif()
+    if(PXR_ENABLE_PYTHON_SUPPORT AND PXR_BUILD_MONOLITHIC
+            AND NOT PXR_MONOLITHIC_IMPORT)
+        add_test(NAME testPXRMonolithicPackageComponents
+            COMMAND "${PYTHON_EXECUTABLE}"
+                "${PROJECT_SOURCE_DIR}/pxr/base/tf/testenv/testTfPackageComponents.py"
+                --source-dir "${PROJECT_SOURCE_DIR}/pxr/base/tf/testenv/testTfPackageComponents"
+                --build-dir "${PROJECT_BINARY_DIR}/testPXRMonolithicPackageComponents/$<CONFIG>"
+                --prefix "${CMAKE_INSTALL_PREFIX}"
+                --core-component usd_m --binding-component tfBoostPython
+                --cmake "${CMAKE_COMMAND}" --generator "${CMAKE_GENERATOR}"
+                --config "$<CONFIG>")
+    endif()
 endif()
 
 if (PXR_BUILD_DOCUMENTATION)

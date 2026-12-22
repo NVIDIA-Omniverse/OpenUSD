@@ -321,7 +321,11 @@ function(pxr_library NAME)
         # If the caller didn't specify the library type then choose the
         # type now.
         if("x${args_TYPE}" STREQUAL "x")
-            if(_building_monolithic)
+            # Binding support stays independently loadable beside the native
+            # monolith, with one runtime shared by all modules.
+            if(_building_monolithic AND args_PYTHON_BINDING_SUPPORT)
+                set(args_TYPE "SHARED")
+            elseif(_building_monolithic)
                 set(args_TYPE "OBJECT")
             elseif(BUILD_SHARED_LIBS)
                 set(args_TYPE "SHARED")
@@ -331,6 +335,13 @@ function(pxr_library NAME)
         endif()
 
         _get_library_prefix(prefix)
+        if(_building_monolithic AND args_PYTHON_BINDING_SUPPORT
+                AND "${prefix}" STREQUAL "${CMAKE_SHARED_LIBRARY_PREFIX}")
+            # The default monolithic prefix would name the runtime python.dll.
+            # CPython's Windows extension loader treats that as an incompatible
+            # interpreter DLL. Also distinguish it from libpython on Unix.
+            set(prefix "${CMAKE_SHARED_LIBRARY_PREFIX}usd_")
+        endif()
         if(args_TYPE STREQUAL "STATIC")
             set(suffix ${CMAKE_STATIC_LIBRARY_SUFFIX})
         else()
@@ -359,6 +370,7 @@ function(pxr_library NAME)
     list(REMOVE_ITEM localLibs ${PYTHON_LIBRARIES})
 
     _pxr_library(${NAME}
+        PYTHON_BINDING_SUPPORT "${args_PYTHON_BINDING_SUPPORT}"
         TYPE "${args_TYPE}"
         PREFIX "${prefix}"
         SUFFIX "${suffix}"
@@ -1230,7 +1242,12 @@ function(pxr_toplevel_prologue)
     endif()
 
     if(TARGET usd_m)
-        _pxr_set_python_role(usd_m AGGREGATE)
+        get_target_property(importedMonolith usd_m IMPORTED)
+        if(NOT importedMonolith)
+            _pxr_apply_native_python_policy(usd_m)
+        else()
+            _pxr_set_python_role(usd_m AGGREGATE)
+        endif()
     endif()
 
     # Create a target for shared libraries.  We currently use this only
@@ -1276,12 +1293,6 @@ function(pxr_toplevel_epilogue)
             string(TOUPPER ${lib} uppercaseName)
             list(APPEND exports "${uppercaseName}_EXPORTS=1")
         endforeach()
-
-        if (TARGET python)
-            # The boost python target uses a different export macro so
-            # add that as well.
-            list(APPEND exports "PXR_BOOST_PYTHON_SOURCE=1")
-        endif()
 
         foreach(lib ${PXR_OBJECT_LIBS})
             target_compile_definitions(${lib} PRIVATE ${exports})

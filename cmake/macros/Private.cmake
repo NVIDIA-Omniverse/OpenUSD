@@ -58,6 +58,20 @@ function(_pxr_setup_python_runtime)
 endfunction()
 
 function(_pxr_check_native_python_dependencies TARGET_NAME)
+    # Static targets express private and whole-archive dependencies through
+    # generator expressions. They must not hide a binding/full-API edge.
+    if(TARGET_NAME MATCHES "^\\$<(LINK_ONLY|BUILD_INTERFACE|INSTALL_INTERFACE):(.+)>$")
+        _pxr_check_native_python_dependencies("${CMAKE_MATCH_2}" ${ARGN})
+        return()
+    elseif(TARGET_NAME MATCHES "^\\$<LINK_LIBRARY:[^,]+,(.+)>$")
+        string(REPLACE "," ";" wrappedTargets "${CMAKE_MATCH_1}")
+        foreach(dependency IN LISTS wrappedTargets)
+            _pxr_check_native_python_dependencies("${dependency}" ${ARGN})
+        endforeach()
+        return()
+    elseif(NOT TARGET "${TARGET_NAME}")
+        return()
+    endif()
     get_property(checked GLOBAL PROPERTY _PXR_PYTHON_DEPENDENCIES_CHECKED)
     if(TARGET_NAME IN_LIST checked)
         return()
@@ -68,17 +82,15 @@ function(_pxr_check_native_python_dependencies TARGET_NAME)
         message(FATAL_ERROR "Native Python dependency reaches binding/full API: ${ARGN};${TARGET_NAME}")
     endif()
     if(role STREQUAL "AGGREGATE")
-        # The existing monolith includes the binding runtime. Its partition is
-        # separate work; individual native implementation units remain Limited.
+        # Externally supplied monoliths retain the aggregate role.
+        # Monoliths built here are native and must pass this check.
         return()
     endif()
     set_property(GLOBAL APPEND PROPERTY _PXR_PYTHON_DEPENDENCIES_CHECKED "${TARGET_NAME}")
     get_target_property(links ${TARGET_NAME} LINK_LIBRARIES)
     get_target_property(interfaceLinks ${TARGET_NAME} INTERFACE_LINK_LIBRARIES)
     foreach(dependency IN LISTS links interfaceLinks)
-        if(TARGET "${dependency}")
-            _pxr_check_native_python_dependencies("${dependency}" ${ARGN} ${TARGET_NAME})
-        endif()
+        _pxr_check_native_python_dependencies("${dependency}" ${ARGN} ${TARGET_NAME})
     endforeach()
 endfunction()
 
@@ -220,8 +232,16 @@ function(_copy_headers LIBRARY_NAME)
         endforeach()
     endif()
 
+    # Installed interface headers must be generated even when no compiled
+    # consumer exists (for example, bindings in a static monolithic build).
+    get_target_property(headerOwnerType ${LIBRARY_NAME} TYPE)
+    set(headerDefault "")
+    if(headerOwnerType STREQUAL "INTERFACE_LIBRARY")
+        set(headerDefault ALL)
+    endif()
     # Add a headers target.
     add_custom_target(${LIBRARY_NAME}_headerfiles
+        ${headerDefault}
         DEPENDS ${files_copied}
     )
     set_target_properties(${LIBRARY_NAME}_headerfiles
@@ -1399,6 +1419,7 @@ function(_pxr_library NAME)
         TYPE
         PRECOMPILED_HEADERS
         PRECOMPILED_HEADER_NAME
+        PYTHON_BINDING_SUPPORT
     )
     set(multiValueArgs
         PUBLIC_HEADERS
@@ -1431,7 +1452,13 @@ function(_pxr_library NAME)
         set(isPlugin TRUE)
     endif()
 
-    if(_building_core)
+    # Monolithic builds keep the binding runtime in its own DSO.
+    # Exclude it from both object aggregation and dependency remapping to usd_m.
+    set(isSeparateBinding FALSE)
+    if(_building_monolithic AND args_PYTHON_BINDING_SUPPORT)
+        set(isSeparateBinding TRUE)
+    endif()
+    if(_building_core AND NOT isSeparateBinding)
         # We need to distinguish core libraries.  We keep track of them here.
         get_property(help CACHE PXR_CORE_LIBS PROPERTY HELPSTRING)
         list(APPEND PXR_CORE_LIBS ${NAME})

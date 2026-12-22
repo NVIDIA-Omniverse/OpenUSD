@@ -32,13 +32,15 @@ def main():
 
     for name, enabled, monolithic in (('enabled', True, False),
                                       ('disabled', False, False),
-                                      ('monolithic', True, True)):
+                                      ('monolithic', True, True),
+                                      ('static-binding-runtime', True, True)):
         case = build / name
         prefix = case / 'install'
         run([args.cmake, '-S', project, '-B', case, '-G', args.generator,
              f'-DUSD_PREFIX={args.prefix}', f'-DCMAKE_INSTALL_PREFIX={prefix}',
              f'-DPython3_EXECUTABLE={sys.executable}', f'-DPython3_ROOT_DIR={sys.base_prefix}',
              '-DVERIFY_MONOLITHIC_LINKS=' + ('ON' if monolithic else 'OFF'),
+             '-DVERIFY_STATIC_BINDING_RUNTIME=' + ('ON' if name == 'static-binding-runtime' else 'OFF'),
              '-DPXR_ENABLE_PYTHON_SUPPORT=' + ('ON' if enabled else 'OFF')],
             'configure-' + case.name)
         run([args.cmake, '--build', case, '--config', args.config,
@@ -74,13 +76,14 @@ def main():
     if 'separate pxr_module()' not in output:
         raise RuntimeError(output)
     for name, option in (('illegal-api', 'ILLEGAL_PYTHON_API'),
-                         ('binding-dependency', 'BINDING_DEPENDENCY')):
+                         ('binding-dependency', 'BINDING_DEPENDENCY'),
+                         ('wrapped-binding-dependency', 'WRAPPED_BINDING_DEPENDENCY')):
         case = build / name
         command = [args.cmake, '-S', project, '-B', case, '-G', args.generator,
                    f'-DUSD_PREFIX={args.prefix}', f'-DPython3_EXECUTABLE={sys.executable}',
                    f'-DPython3_ROOT_DIR={sys.base_prefix}', '-DPXR_ENABLE_PYTHON_SUPPORT=ON',
                    f'-D{option}=ON']
-        if name == 'binding-dependency':
+        if name != 'illegal-api':
             output = run(command, name, succeeds=False)
             if 'reaches binding/full API' not in output:
                 raise RuntimeError(output)

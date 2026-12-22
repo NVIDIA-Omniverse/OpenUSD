@@ -80,12 +80,14 @@ def main():
             run([args.cmake, "--build", case, "--config", args.config, "--parallel", "2"],
                 log_path=build / (name + "-build.log"))
             consumers = (case / f"consumer-{args.config}.txt").read_text().splitlines()
+            dependency_dirs = (case / f"dependency-dirs-{args.config}.txt").read_text().splitlines()
             env = os.environ.copy()
             env["PYTHONHOME"] = str(root)
             env["PYTHONPATH"] = ""
             env["PYTHONNOUSERSITE"] = "1"
             env["PATH"] = os.pathsep.join([
-                str(root), str(prefix / "lib"), str(prefix / "bin"), env.get("PATH", "")])
+                str(root), str(prefix / "lib"), str(prefix / "bin"),
+                *dependency_dirs, env.get("PATH", "")])
             for index, consumer in enumerate(consumers):
                 output = run([consumer], env=env, timeout=60,
                              log_path=build / (name + f"-run-{index}.log"))
@@ -96,12 +98,31 @@ def main():
                     imports = run([dumpbin, '/DEPENDENTS', consumer])
                     if 'python3.dll' not in imports.lower() or f'python3{info["minor"]}.dll' in imports.lower():
                         raise RuntimeError('Core consumer did not retain stable Python linkage: ' + imports)
+        elif component != 'optional':
+            run([args.cmake, "--build", case, "--config", args.config, "--parallel", "2"],
+                log_path=build / (name + "-build.log"))
+            module = Path((case / f"binding-{args.config}.txt").read_text().strip())
+            dependency_dirs = (case / f"dependency-dirs-{args.config}.txt").read_text().splitlines()
+            script = (
+                'import os,sys; from pathlib import Path; '
+                'dirs=[Path(p) for p in sys.argv[2:]]; '
+                'handles=[os.add_dll_directory(str(p)) for p in dirs if p.is_dir()] '
+                'if os.name=="nt" else []; '
+                'sys.path.insert(0,sys.argv[1]); import packageBindingProbe; '
+                'assert packageBindingProbe.answer()==42')
+            env = os.environ.copy()
+            env.pop('PYTHONHOME', None)
+            env.pop('PYTHONPATH', None)
+            run([info['executable'], '-c', script, module.parent, prefix / 'lib',
+                 prefix / 'bin', info['root'], *dependency_dirs], env=env,
+                log_path=build / (name + '-binding-run.log'), timeout=60)
 
     def probe_runtime(info, probe, name):
         # PyDLL keeps the GIL held while the native probe uses the C API.
         script = (
             'import ctypes,os,sys; from pathlib import Path; '
             'dirs=[Path(sys.argv[2])/"lib",Path(sys.argv[2])/"bin",Path(sys.base_prefix)]; '
+            'dirs.extend(Path(p) for p in sys.argv[3:]); '
             'handles=[os.add_dll_directory(str(p)) for p in dirs if p.is_dir()] '
             'if os.name=="nt" else []; '
             'library=ctypes.PyDLL(sys.argv[1]); '
@@ -112,7 +133,8 @@ def main():
         env = os.environ.copy()
         env.pop('PYTHONHOME', None)
         env.pop('PYTHONPATH', None)
-        run([info['executable'], '-c', script, probe, prefix], env=env,
+        dependency_dirs = (build / 'core' / f'dependency-dirs-{args.config}.txt').read_text().splitlines()
+        run([info['executable'], '-c', script, probe, prefix, *dependency_dirs], env=env,
             log_path=build / (name + '-probe.log'), timeout=60)
 
     configure("core", args.core_component, original)
@@ -129,6 +151,7 @@ def main():
                 raise RuntimeError('Native library records a Python runtime dependency: ' + imports)
     probe_runtime(original, probe, 'original')
     configure("bindings", args.binding_component, original)
+    configure("mixed", args.core_component + ';' + args.binding_component, original)
     configure("default", "default", original)
     configure("unknown", "unavailable", original, succeeds=False)
     configure("optional", "optional", original)
@@ -140,6 +163,8 @@ def main():
         configure("bindings-alternate", args.binding_component, alternate, succeeds=False)
         configure("bindings-prefound-alternate", args.binding_component, alternate,
                   prefind=True, succeeds=False)
+        configure("mixed-alternate", args.core_component + ';' + args.binding_component,
+                  alternate, succeeds=False)
         configure("default-alternate", "default", alternate, succeeds=False)
     if any(hashlib.sha256(path.read_bytes()).hexdigest() != digest
            for path, digest in before.items()):

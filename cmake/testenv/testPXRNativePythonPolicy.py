@@ -4,6 +4,7 @@
 """Check every declared native/binding target's compilation and link role."""
 import argparse
 from pathlib import Path
+import re
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--manifest', required=True)
@@ -11,10 +12,31 @@ parser.add_argument('--python-enabled', type=int, required=True)
 parser.add_argument('--windows', type=int, required=True)
 args = parser.parse_args()
 targets = {}
+
+
+def unwrap(dependency):
+    wrapper = re.fullmatch(r'\$<(?:LINK_ONLY|BUILD_INTERFACE|INSTALL_INTERFACE):(.+)>', dependency)
+    if wrapper:
+        return unwrap(wrapper[1])
+    wrapper = re.fullmatch(r'\$<LINK_LIBRARY:[^,]+,(.+)>', dependency)
+    if wrapper:
+        return [target for item in wrapper[1].split(',') for target in unwrap(item)]
+    return [dependency]
+
+
 for line in Path(args.manifest).read_text().splitlines():
     name, role, kind, definitions, interface, links, interface_links = line.split('\t')
     targets[name] = dict(role=role, kind=kind, definitions=definitions,
                          interface=interface, links=links + ';' + interface_links)
+
+# Native monoliths keep binding support in separately compiled shared targets.
+monolith = targets.get('usd_m')
+if monolith and monolith['kind'] in ('SHARED_LIBRARY', 'STATIC_LIBRARY'):
+    if monolith['role'] != 'NATIVE':
+        raise RuntimeError('Monolith bypasses the native dependency policy')
+    for name in ('boost', 'python'):
+        if name in targets and targets[name]['kind'] != 'SHARED_LIBRARY':
+            raise RuntimeError('Binding support was folded into the monolith: ' + name)
 native = 0
 for name, target in targets.items():
     role = target['role']
@@ -22,6 +44,8 @@ for name, target in targets.items():
         raise RuntimeError('Native restrictions leak to consumers: ' + name)
     if role == 'NATIVE':
         native += 1
+        if 'PXR_BOOST_PYTHON_SOURCE' in target['definitions']:
+            raise RuntimeError('Native code exports binding runtime symbols: ' + name)
         has_flag = 'Py_LIMITED_API=0x030A0000' in target['definitions'].split(';')
         if has_flag != bool(args.python_enabled):
             raise RuntimeError('Incorrect native Limited API policy: ' + name)
@@ -40,7 +64,7 @@ for name, target in targets.items():
                 continue
             if info['role'] in ('BINDING_SUPPORT', 'MODULE'):
                 raise RuntimeError(f'Native target {name} reaches bindings: {dependency}')
-            pending.extend(info['links'].split(';'))
+            pending.extend(target for link in info['links'].split(';') for target in unwrap(link))
     elif role in ('BINDING_SUPPORT', 'MODULE'):
         if 'Py_LIMITED_API' in target['definitions']:
             raise RuntimeError('Bindings compiled with native restrictions: ' + name)

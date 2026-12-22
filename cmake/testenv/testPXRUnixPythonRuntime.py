@@ -25,11 +25,19 @@ cases = [
     ('core-darwin-313', ['-DPACKAGE_COMPONENT=tf', '-DMOCK_PYTHON_MINOR=13', '-DSIMULATE_APPLE=ON'], None),
     ('bindings-313', ['-DPACKAGE_COMPONENT=tfBoostPython', '-DMOCK_PYTHON_MINOR=13'], '3.12'),
     ('default-313', ['-DPACKAGE_COMPONENT=default', '-DMOCK_PYTHON_MINOR=13'], '3.12'),
+    ('monolith-linux-313', ['-DPACKAGE_COMPONENT=usd_m', '-DMOCK_MONOLITHIC=ON', '-DMOCK_PYTHON_MINOR=13'], None),
+    ('monolith-darwin-313', ['-DPACKAGE_COMPONENT=usd_m', '-DMOCK_MONOLITHIC=ON', '-DMOCK_PYTHON_MINOR=13', '-DSIMULATE_APPLE=ON'], None),
+    ('monolith-bindings-313', ['-DPACKAGE_COMPONENT=tfBoostPython', '-DMOCK_MONOLITHIC=ON', '-DMOCK_PYTHON_MINOR=13'], '3.12'),
+    ('monolith-default-313', ['-DPACKAGE_COMPONENT=default', '-DMOCK_MONOLITHIC=ON', '-DMOCK_PYTHON_MINOR=13'], '3.12'),
+    ('static-monolith', ['-DPACKAGE_COMPONENT=usd_m', '-DMOCK_MONOLITHIC=ON', '-DMOCK_SHARED=OFF'], None),
+    ('external-monolith', ['-DPACKAGE_COMPONENT=usd_m', '-DMOCK_MONOLITHIC=ON', '-DMOCK_MONOLITHIC_IMPORT=external.cmake'], "Unsupported pxr component 'usd_m'"),
+    ('non-monolith', ['-DPACKAGE_COMPONENT=usd_m'], "Unsupported pxr component 'usd_m'"),
 ]
 for name, options, error in cases:
     command = [args.cmake, '-S', str(Path(args.source) / 'cmake/testenv/testPXRUnixPythonRuntime'),
         '-B', str(build / name), '-G', args.generator, '-DUSD_SOURCE=' + args.source,
-        '-DPXR_ENABLE_PYTHON_SUPPORT=ON', '-DMOCK_PYTHON_MINOR=12', *options]
+        '-DPXR_ENABLE_PYTHON_SUPPORT=ON', '-DMOCK_PYTHON_MINOR=12',
+        '-DMOCK_MONOLITHIC=OFF', '-DMOCK_SHARED=ON', '-DMOCK_MONOLITHIC_IMPORT=', *options]
     result = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     (build / (name + '.log')).write_text(result.stdout)
     if (result.returncode == 0) != (error is None) or (error and error not in result.stdout):

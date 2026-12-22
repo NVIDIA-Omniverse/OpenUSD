@@ -9,6 +9,10 @@ set(PXR_ENABLE_PRECOMPILED_HEADERS OFF)
 set(PXR_BUILD_MONOLITHIC OFF)
 set(PXR_INSTALL_SUBDIR "")
 set(PXR_LIB_PREFIX "")
+# Like Options.cmake in the full build, reset inventories on reconfiguration.
+foreach(inventory PXR_CORE_LIBS PXR_OBJECT_LIBS PXR_ALL_LIBS PXR_STATIC_LIBS)
+    set(${inventory} "" CACHE INTERNAL "Fixture target inventory" FORCE)
+endforeach()
 add_custom_target(shared_libs)
 if(PXR_ENABLE_PYTHON_SUPPORT)
     find_package(pxr CONFIG REQUIRED COMPONENTS tfBoostPython

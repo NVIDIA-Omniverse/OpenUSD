@@ -676,6 +676,27 @@ target's configured prefix (including `PXR_LIB_PREFIX`) and output name, or its
 `PXR_MONOLITHIC_IMPORT`. Link the target
 rather than constructing a library filename.
 
+Native consumers of a monolith built by OpenUSD can select stable Python
+discovery explicitly:
+
+```cmake
+find_package(pxr CONFIG REQUIRED COMPONENTS usd_m)
+target_link_libraries(myApplication PRIVATE usd_m)
+```
+
+This selects Python 3.10+ stable runtime requirements and permits a compatible
+consumer Python minor version. On Unix, embedding applications also discover
+`Development.Embed` and privately link their selected `Python3::Python`, as
+shown below. For a static archive, use
+`$<LINK_LIBRARY:WHOLE_ARCHIVE,usd_m>` in the link call to retain registration
+objects. The `usd_m` component is unavailable for externally supplied monoliths,
+whose stable ABI boundary is not established.
+It is also unavailable in non-monolithic packages. Requesting a binding component
+alongside `usd_m` requires the bindings' exact Python minor version.
+Discovery without components preserves complete-package linking: with Python
+enabled, `PXR_LIBRARIES` includes both `usd_m` and the separate `python` binding
+runtime target.
+
 Downstream Python modules using Tf's Boost.Python helpers can use one interface
 in either configuration:
 
@@ -686,8 +707,8 @@ target_link_libraries(myPythonModule PRIVATE tfBoostPython)
 
 `tfBoostPython` supplies the binding requirements and selects `tf` or `usd_m`,
 including whole-archive linkage for a static monolith. The `tf` package component
-is available only in non-monolithic packages; the monolith still incorporates
-the version-specific Boost.Python runtime, as described below.
+is available only in non-monolithic packages. Both shared and static monolithic
+builds keep the version-specific Boost.Python runtime in a separate shared library.
 
 Native libraries and plugins declared with `pxr_library()`/`pxr_plugin()` compile
 with private `Py_LIMITED_API=0x030A0000` when Python support is enabled. There is
@@ -710,8 +731,8 @@ runtime and its support target use this role. Native target dependency graphs
 are checked against binding modules/support and full-Python linkage on all platforms.
 `PXR_PYTHON_ROLE` records this compilation role; it does not classify a target
 as a public package component or distinguish linkable APIs from runtime plugins.
-The existing monolith is an aggregate of native and binding support objects,
-so its embedded Boost.Python runtime remains a separate partitioning task.
+Both shared and static monoliths built here have the native role and are subject
+to the same dependency checks, including private static-link expressions.
 
 Native consumers of a non-monolithic package request `COMPONENTS trace` and link `trace`
 to select stable Python discovery. Native tracing
@@ -762,6 +783,14 @@ core library in both interpreters. Binding/default package discovery still
 rejects the incompatible minor version. The CMake-only
 `testPXRUnixPythonRuntime` also checks Unix discovery and embedding decisions
 with test doubles on any host; it does not validate Unix binaries.
+
+For a monolithic installation, add `--core-component usd_m` to the same
+driver command. `testPXRMonolithicPackageComponents` runs this package check in
+Python-enabled monolithic test builds. Static consumers additionally exercise
+native stage creation and plugin registration from the complete archive.
+The driver also checks mixed
+native/binding discovery and uses the package's resolved TBB runtime directory
+when TBB is installed outside the OpenUSD prefix.
 
 Custom resolver context binding modules similarly use the `arBoostPython`
 component and target, and include `pxr/usd/ar/boost/pyResolverContext.h`.
@@ -817,13 +846,28 @@ request `COMPONENTS usd` and link `usd`; this selects the stable Python dependen
 without requiring the bindings' Python minor version. Python-disabled builds
 retain native stage composition, values, metadata, variants, and serialization.
 
-These stable-core guarantees apply to the individual shared libraries. With
-Python enabled, the existing monolithic build folds the compiled Boost.Python
-runtime (`python`, typically named `usd_python` in a non-monolithic build) into
-the monolith, even though the Python extension modules remain separate. The
-complete monolith therefore still requires the bindings' Python version.
-Separating that runtime from the monolith is additional work; Limited API
-compilation of the core sources alone does not make the whole monolith stable.
+Monolithic builds keep the compiled Boost.Python runtime (`python`,
+typically named `usd_python`) and its `boost` helper outside the native `usd_m`
+binary. All extension modules and downstream binding adapters share this runtime
+through the existing binding targets. Deploy the runtime matching the Python
+minor version alongside those bindings. With the default monolithic library
+prefix, binding support adds `usd_` to distinguish it from the Python interpreter
+(`python.dll` on Windows or `libpython` on Unix). The native monolith retains its stable
+Python API support without linking the full-API binding runtime. Select
+`COMPONENTS usd_m` for native stable discovery. Package discovery without
+components, or with any binding component, still requires the build's Python
+minor version.
+
+With Python enabled, a static monolithic build still produces a shared binding
+runtime beside the native archive; `BUILD_SHARED_LIBS=OFF` describes the native
+core packaging. The standard Python extension modules remain disabled in this
+configuration. An application or downstream binding owner links the native
+archive with whole-archive semantics and supplies the installed plugin/resource
+location, for example through `PlugRegistry::RegisterPlugins`. Keep one owner of
+the native archive's registries in each process: linking the archive separately
+into several Python extension modules creates independent native state. Binding
+adapters supply whole-archive linkage; the separate Boost.Python runtime keeps
+its own shared converter registry and must match the host Python minor version.
 
 Native and Python targets use separate declarations. `pxr_library()` (or
 `pxr_plugin()`) owns native sources, public headers, resources and dependencies.
